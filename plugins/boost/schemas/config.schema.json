@@ -1,0 +1,367 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "title": "自动刷流配置",
+  "additionalProperties": false,
+  "properties": {
+    "sites": {
+      "type": "array",
+      "title": "参与刷流站点",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128
+      },
+      "uniqueItems": true,
+      "maxItems": 200,
+      "default": [],
+      "x-ui": { "widget": "multi-select", "group": "scope", "order": 1 }
+    },
+    "downloader_id": {
+      "type": "string",
+      "title": "目标下载器",
+      "maxLength": 128,
+      "default": "",
+      "x-ui": { "widget": "downloader", "group": "scope", "order": 2 }
+    },
+    "dry_run": {
+      "type": "boolean",
+      "title": "模拟运行 (Dry-run)",
+      "default": true,
+      "x-ui": { "group": "scope", "order": 3 }
+    },
+    "budget_bytes": {
+      "type": "integer",
+      "title": "空间预算（字节）",
+      "minimum": 0,
+      "x-ui": { "widget": "bytes", "unit": "B", "group": "budget", "order": 10 }
+    },
+    "min_free_disk_bytes": {
+      "type": "integer",
+      "title": "磁盘最低保留空闲（字节）",
+      "minimum": 0,
+      "default": 0,
+      "x-ui": { "widget": "bytes", "unit": "B", "group": "budget", "order": 11 }
+    },
+    "watermark_low_bytes": {
+      "type": "integer",
+      "title": "动态淘汰低水位（字节）",
+      "minimum": 0,
+      "x-ui": { "widget": "bytes", "unit": "B", "group": "budget", "order": 12 }
+    },
+    "dynamic_delete": {
+      "type": "boolean",
+      "title": "启用低水位动态淘汰",
+      "default": false,
+      "x-ui": { "group": "budget", "order": 13 }
+    },
+    "enforce_budget_on_all": {
+      "type": "boolean",
+      "title": "对全部下载强制配额门禁",
+      "default": false,
+      "x-ui": { "group": "budget", "order": 14 }
+    },
+    "max_active": {
+      "type": "integer",
+      "title": "最大活动任务数",
+      "minimum": 1,
+      "maximum": 200,
+      "default": 20,
+      "x-ui": { "group": "limits", "order": 20 }
+    },
+    "max_downloading": {
+      "type": "integer",
+      "title": "最大同时下载数",
+      "minimum": 1,
+      "maximum": 200,
+      "x-ui": { "group": "limits", "order": 21 }
+    },
+    "max_adds_per_hour": {
+      "type": "integer",
+      "title": "每小时最大添种数",
+      "minimum": 1,
+      "maximum": 100,
+      "default": 10,
+      "x-ui": { "group": "limits", "order": 22 }
+    },
+    "max_adds_per_round": {
+      "type": "integer",
+      "title": "单轮最大添种数",
+      "minimum": 1,
+      "maximum": 100,
+      "default": 20,
+      "x-ui": { "group": "limits", "order": 23 }
+    },
+    "global_max_upspeed_bytes": {
+      "type": "integer",
+      "title": "全局上传限速阈值（字节/秒）",
+      "minimum": 0,
+      "x-ui": { "widget": "bytes", "unit": "B/s", "group": "limits", "order": 24 }
+    },
+    "global_max_dlspeed_bytes": {
+      "type": "integer",
+      "title": "全局下载限速阈值（字节/秒）",
+      "minimum": 0,
+      "x-ui": { "widget": "bytes", "unit": "B/s", "group": "limits", "order": 25 }
+    },
+    "categories": {
+      "type": "array",
+      "title": "分类筛选",
+      "items": {
+        "type": "string",
+        "enum": ["movie", "tv", "anime", "documentary", "music", "game", "av", "other"]
+      },
+      "uniqueItems": true,
+      "default": [],
+      "x-ui": { "widget": "multi-select", "group": "selection", "order": 30 }
+    },
+    "free_mode": {
+      "type": "string",
+      "title": "免费促销模式",
+      "enum": ["2x_free", "free", "any"],
+      "default": "free",
+      "x-ui": { "widget": "select", "group": "selection", "order": 31 }
+    },
+    "free_only": {
+      "type": "boolean",
+      "title": "仅抓免费种子",
+      "default": true,
+      "x-ui": { "group": "selection", "order": 32 }
+    },
+    "exclude_hr": {
+      "type": "boolean",
+      "title": "跳过 H&R",
+      "default": true,
+      "x-ui": { "group": "selection", "order": 33 }
+    },
+    "min_seeders": {
+      "type": "integer",
+      "title": "最低做种数",
+      "minimum": 0,
+      "default": 1,
+      "x-ui": { "group": "selection", "order": 34 }
+    },
+    "max_seeders": {
+      "type": "integer",
+      "title": "最高做种数",
+      "minimum": 0,
+      "x-ui": { "group": "selection", "order": 35 }
+    },
+    "min_leechers": {
+      "type": "integer",
+      "title": "最低下载人数",
+      "minimum": 0,
+      "x-ui": { "group": "selection", "order": 36 }
+    },
+    "min_size_bytes": {
+      "type": "integer",
+      "title": "最小体积（字节）",
+      "minimum": 0,
+      "x-ui": { "widget": "bytes", "unit": "B", "group": "selection", "order": 37 }
+    },
+    "max_size_bytes": {
+      "type": "integer",
+      "title": "最大体积（字节）",
+      "minimum": 0,
+      "x-ui": { "widget": "bytes", "unit": "B", "group": "selection", "order": 38 }
+    },
+    "max_pub_age_minutes": {
+      "type": "integer",
+      "title": "最长发布时间（分钟）",
+      "minimum": 0,
+      "x-ui": { "unit": "min", "group": "selection", "order": 39 }
+    },
+    "include_regex": {
+      "type": "string",
+      "title": "标题包含正则",
+      "maxLength": 512,
+      "x-ui": { "widget": "text", "group": "selection", "order": 40 }
+    },
+    "exclude_regex": {
+      "type": "string",
+      "title": "标题排除正则",
+      "maxLength": 512,
+      "x-ui": { "widget": "text", "group": "selection", "order": 41 }
+    },
+    "active_hours": {
+      "type": "string",
+      "title": "生效时段 (HH:MM-HH:MM)",
+      "maxLength": 32,
+      "pattern": "^([01]\\d|2[0-3]):[0-5]\\d-([01]\\d|2[0-3]):[0-5]\\d$",
+      "x-ui": { "widget": "text", "placeholder": "00:00-23:59", "group": "selection", "order": 42 }
+    },
+    "target_site_ratio": {
+      "type": "number",
+      "title": "站点目标分享率",
+      "minimum": 0,
+      "x-ui": { "group": "selection", "order": 43 }
+    },
+    "hold_days": {
+      "type": "integer",
+      "title": "H&R / 汰换保留天数",
+      "minimum": 0,
+      "maximum": 365,
+      "default": 0,
+      "x-ui": { "unit": "d", "group": "eviction", "order": 50 }
+    },
+    "auto_cleanup_files": {
+      "type": "boolean",
+      "title": "自动清理过期/淘汰文件",
+      "default": false,
+      "x-ui": { "group": "eviction", "order": 51 }
+    },
+    "delete_on_free_expired": {
+      "type": "boolean",
+      "title": "免费到期中断/删种",
+      "default": false,
+      "x-ui": { "group": "eviction", "order": 52 }
+    },
+    "max_seed_hours": {
+      "type": "number",
+      "title": "最长做种小时数",
+      "minimum": 0,
+      "x-ui": { "unit": "h", "group": "eviction", "order": 53 }
+    },
+    "target_task_ratio": {
+      "type": "number",
+      "title": "单种达标分享率",
+      "minimum": 0,
+      "x-ui": { "group": "eviction", "order": 54 }
+    },
+    "target_uploaded_bytes": {
+      "type": "integer",
+      "title": "单种达标上传量（字节）",
+      "minimum": 0,
+      "x-ui": { "widget": "bytes", "unit": "B", "group": "eviction", "order": 55 }
+    },
+    "max_download_hours": {
+      "type": "number",
+      "title": "最长下载超时（小时）",
+      "minimum": 0,
+      "x-ui": { "unit": "h", "group": "eviction", "order": 56 }
+    },
+    "min_avg_upspeed_bytes": {
+      "type": "integer",
+      "title": "最低平均上传速率（字节/秒）",
+      "minimum": 0,
+      "x-ui": { "widget": "bytes", "unit": "B/s", "group": "eviction", "order": 57 }
+    },
+    "max_inactive_minutes": {
+      "type": "integer",
+      "title": "最长无活动时间（分钟）",
+      "minimum": 0,
+      "x-ui": { "unit": "min", "group": "eviction", "order": 58 }
+    },
+    "relative_directory": {
+      "type": "string",
+      "title": "投递相对目录",
+      "maxLength": 256,
+      "x-ui": { "widget": "text", "group": "delivery", "order": 60 }
+    },
+    "category": {
+      "type": "string",
+      "title": "下载器分类",
+      "maxLength": 64,
+      "x-ui": { "widget": "text", "placeholder": "boost", "group": "delivery", "order": 61 }
+    },
+    "tags": {
+      "type": "array",
+      "title": "下载器标签",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      },
+      "uniqueItems": true,
+      "maxItems": 32,
+      "default": [],
+      "x-ui": { "group": "delivery", "order": 62 }
+    },
+    "upload_limit_bytes": {
+      "type": "integer",
+      "title": "单种上传限速（字节/秒）",
+      "minimum": 0,
+      "x-ui": { "widget": "bytes", "unit": "B/s", "group": "delivery", "order": 63 }
+    },
+    "download_limit_bytes": {
+      "type": "integer",
+      "title": "单种下载限速（字节/秒）",
+      "minimum": 0,
+      "x-ui": { "widget": "bytes", "unit": "B/s", "group": "delivery", "order": 64 }
+    },
+    "sequential": {
+      "type": "boolean",
+      "title": "顺序下载",
+      "default": false,
+      "x-ui": { "group": "delivery", "order": 65 }
+    },
+    "first_last_piece": {
+      "type": "boolean",
+      "title": "先下载首尾分块",
+      "default": false,
+      "x-ui": { "group": "delivery", "order": 66 }
+    },
+    "rules": {
+      "type": "array",
+      "title": "多站点独立覆盖规则",
+      "maxItems": 16,
+      "default": [],
+      "x-ui": { "group": "rules", "order": 70 },
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["site_id"],
+        "properties": {
+          "site_id": { "type": "string", "title": "站点 ID", "minLength": 1, "maxLength": 128 },
+          "enabled": { "type": "boolean", "title": "启用规则", "default": true },
+          "categories": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": ["movie", "tv", "anime", "documentary", "music", "game", "av", "other"]
+            },
+            "uniqueItems": true
+          },
+          "free_mode": { "type": "string", "enum": ["2x_free", "free", "any"] },
+          "free_only": { "type": "boolean" },
+          "exclude_hr": { "type": "boolean" },
+          "min_seeders": { "type": "integer", "minimum": 0 },
+          "max_seeders": { "type": "integer", "minimum": 0 },
+          "min_leechers": { "type": "integer", "minimum": 0 },
+          "min_size_bytes": { "type": "integer", "minimum": 0 },
+          "max_size_bytes": { "type": "integer", "minimum": 0 },
+          "max_pub_age_minutes": { "type": "integer", "minimum": 0 },
+          "include_regex": { "type": "string", "maxLength": 512 },
+          "exclude_regex": { "type": "string", "maxLength": 512 },
+          "active_hours": {
+            "type": "string",
+            "maxLength": 32,
+            "pattern": "^([01]\\d|2[0-3]):[0-5]\\d-([01]\\d|2[0-3]):[0-5]\\d$"
+          },
+          "target_site_ratio": { "type": "number", "minimum": 0 },
+          "hold_days": { "type": "integer", "minimum": 0, "maximum": 365 },
+          "max_adds_per_round": { "type": "integer", "minimum": 1, "maximum": 100 },
+          "delete_on_free_expired": { "type": "boolean" },
+          "max_seed_hours": { "type": "number", "minimum": 0 },
+          "target_task_ratio": { "type": "number", "minimum": 0 },
+          "target_uploaded_bytes": { "type": "integer", "minimum": 0 },
+          "max_download_hours": { "type": "number", "minimum": 0 },
+          "min_avg_upspeed_bytes": { "type": "integer", "minimum": 0 },
+          "max_inactive_minutes": { "type": "integer", "minimum": 0 },
+          "relative_directory": { "type": "string", "maxLength": 256 },
+          "category": { "type": "string", "maxLength": 64 },
+          "tags": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1, "maxLength": 64 },
+            "uniqueItems": true,
+            "maxItems": 32
+          },
+          "upload_limit_bytes": { "type": "integer", "minimum": 0 },
+          "download_limit_bytes": { "type": "integer", "minimum": 0 },
+          "sequential": { "type": "boolean" },
+          "first_last_piece": { "type": "boolean" }
+        }
+      }
+    }
+  }
+}

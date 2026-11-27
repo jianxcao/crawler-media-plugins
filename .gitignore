@@ -1,0 +1,9 @@
+/target/
+**/target/
+node_modules/
+**/node_modules/
+**/ui-dist/
+dist/*.local*
+.DS_Store
+*.key
+*.pem

@@ -1,0 +1,101 @@
+{
+  "version": 1,
+  "files": [
+    {
+      "path": "ui/assets/_virtual_mf___mfe_internal__cmCheckin__mf_owner__198219775583503__loadShare__react__loadShare__-tzatXcyQ.js",
+      "sha256": "f1fd118ef45d0ddbcfff08204050013fc4cab2f9f2bda3d3962d9ac9d1934550",
+      "size": 5942,
+      "content_type": "application/javascript"
+    },
+    {
+      "path": "ui/assets/_virtual_mf-localSharedImportMap___mfe_internal__cmCheckin__mf_owner__1-CGApotaq.js",
+      "sha256": "3a508787c2c7b44a172d6c59c59afbbb9f3d5a383361b1dc46a7e38ef96c87bb",
+      "size": 1110,
+      "content_type": "application/javascript"
+    },
+    {
+      "path": "ui/assets/App-BhXRLLeg.js",
+      "sha256": "bbc75b997bfa11914569503f4d20717dbc274e67811e8d422a2d7b1c0b32ec17",
+      "size": 439,
+      "content_type": "application/javascript"
+    },
+    {
+      "path": "ui/assets/Config-BgJipXI0.js",
+      "sha256": "0e4dafdd470d9d268a21e720f35c321b1db1e0f75477f2d8f43d307b3808d595",
+      "size": 3065,
+      "content_type": "application/javascript"
+    },
+    {
+      "path": "ui/assets/Dashboard-DdrhWhJD.js",
+      "sha256": "9e55860741b1e61a041a187670b63173077e071e8cba0f98821ebc20cbae654e",
+      "size": 973,
+      "content_type": "application/javascript"
+    },
+    {
+      "path": "ui/assets/helpers-CvKwgxJu.js",
+      "sha256": "85653c57a0d2efea95280ba370cde81664c6d7440561b69027aa7a7943f796c2",
+      "size": 72,
+      "content_type": "application/javascript"
+    },
+    {
+      "path": "ui/assets/hostInit-CaWqRBA7.js",
+      "sha256": "4069bbddfe6b7039f431459b9e5f7a77085bbb6b6022dbe74c8e7dee2c24fd2a",
+      "size": 5628,
+      "content_type": "application/javascript"
+    },
+    {
+      "path": "ui/assets/index-BIhD0YeR.js",
+      "sha256": "3e2bff23fe54713ca260d8ffbf4e11703384f4951e40cb649276a7353252d633",
+      "size": 583,
+      "content_type": "application/javascript"
+    },
+    {
+      "path": "ui/assets/index-SnkZNfCo.js",
+      "sha256": "d6df1f034db0c4cff7912f860caea9d77ce38f2fcc285cbb5361f6eea5bcb0a3",
+      "size": 64799,
+      "content_type": "application/javascript"
+    },
+    {
+      "path": "ui/assets/Page-DG1SYXOS.js",
+      "sha256": "a156fc43c2a75904a7f77c4862c46f3e52fa878bbde057ce28cc775e153bf821",
+      "size": 6452,
+      "content_type": "application/javascript"
+    },
+    {
+      "path": "ui/assets/pendingShares-CyqblUEj.js",
+      "sha256": "6d0368fc378a3453289fcfb308a24df597c98363c8505dfe7874ceac381d87ad",
+      "size": 1563,
+      "content_type": "application/javascript"
+    },
+    {
+      "path": "ui/assets/remoteEntry.js",
+      "sha256": "676e6848f0e5867adf5246bd0784cca1b20e3ca2bdc9ef8c3007854d4ed4d6a5",
+      "size": 23721,
+      "content_type": "application/javascript"
+    },
+    {
+      "path": "ui/assets/shared-BA--q00L.js",
+      "sha256": "da242385cd06cae592f53d181dce9d63016ae38b50c4dc00ca1653f4c44b4ab5",
+      "size": 945,
+      "content_type": "application/javascript"
+    },
+    {
+      "path": "ui/assets/style.css",
+      "sha256": "825613c13f5d5270687528beb5c5ba8d95369013c9504edab98210bf4be3213c",
+      "size": 564,
+      "content_type": "text/css"
+    },
+    {
+      "path": "ui/assets/virtual-entry-ZdInIm5_.js",
+      "sha256": "c30968d9281a630ef25faad65b92c06f25b66fbb4126e55b93d9d8eaa55d735a",
+      "size": 1284,
+      "content_type": "application/javascript"
+    },
+    {
+      "path": "ui/assets/vite-preload-helper-PPVm8Dsz.js",
+      "sha256": "0bcb72f8ec0d95f592f3a84b3554b9ef5a5325ff5416a9114d6913e03c1c9eb4",
+      "size": 1232,
+      "content_type": "application/javascript"
+    }
+  ]
+}

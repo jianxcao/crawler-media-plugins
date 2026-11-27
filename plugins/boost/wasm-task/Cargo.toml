@@ -1,0 +1,20 @@
+[package]
+name = "cm-boost-task"
+version = "1.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = { version = "=0.63.0", default-features = false, features = ["macros", "realloc"] }
+dlmalloc = { version = "=0.2.13", features = ["global"] }
+serde_json = { version = "1", default-features = false, features = ["alloc"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = "symbols"

@@ -1,0 +1,17 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "jsx": "react-jsx",
+    "strict": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "baseUrl": ".",
+    "paths": {
+      "@crawler-media/plugin-ui-sdk": ["../../../packages/plugin-ui-sdk/src/index.ts"],
+      "@crawler-media/plugin-ui-kit": ["../../../packages/plugin-ui-kit/src/index.tsx"]
+    }
+  },
+  "include": ["src"]
+}

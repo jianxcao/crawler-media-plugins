@@ -1,0 +1,128 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "title": "自动刷流巡检任务参数",
+  "additionalProperties": false,
+  "properties": {
+    "site_id": {
+      "type": "string",
+      "title": "单站覆盖",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "sites": {
+      "type": "array",
+      "title": "站点覆盖列表",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128
+      },
+      "uniqueItems": true,
+      "maxItems": 200
+    },
+    "downloader_id": {
+      "type": "string",
+      "title": "下载器覆盖",
+      "maxLength": 128
+    },
+    "dry_run": {
+      "type": "boolean",
+      "title": "模拟运行"
+    },
+    "budget_bytes": {
+      "type": "integer",
+      "title": "空间预算（字节）",
+      "minimum": 0
+    },
+    "min_free_disk_bytes": {
+      "type": "integer",
+      "title": "磁盘最低空闲（字节）",
+      "minimum": 0
+    },
+    "watermark_low_bytes": {
+      "type": "integer",
+      "title": "低水位目标（字节）",
+      "minimum": 0
+    },
+    "dynamic_delete": {
+      "type": "boolean",
+      "title": "低水位动态淘汰"
+    },
+    "max_active": {
+      "type": "integer",
+      "title": "最大活动任务数",
+      "minimum": 1,
+      "maximum": 200
+    },
+    "max_downloading": {
+      "type": "integer",
+      "title": "最大同时下载数",
+      "minimum": 1,
+      "maximum": 200
+    },
+    "max_adds_per_hour": {
+      "type": "integer",
+      "title": "每小时最大添种数",
+      "minimum": 1,
+      "maximum": 100
+    },
+    "max_adds_per_round": {
+      "type": "integer",
+      "title": "单轮最大添种数",
+      "minimum": 1,
+      "maximum": 100
+    },
+    "hold_days": {
+      "type": "integer",
+      "title": "保种天数",
+      "minimum": 0,
+      "maximum": 365
+    },
+    "min_seeders": {
+      "type": "integer",
+      "title": "最低做种数",
+      "minimum": 0
+    },
+    "max_seeders": {
+      "type": "integer",
+      "title": "最高做种数",
+      "minimum": 0
+    },
+    "min_leechers": {
+      "type": "integer",
+      "title": "最低下载数",
+      "minimum": 0
+    },
+    "free_mode": {
+      "type": "string",
+      "title": "促销过滤模式",
+      "enum": ["2x_free", "free", "any"]
+    },
+    "free_only": {
+      "type": "boolean",
+      "title": "仅抓免费种子"
+    },
+    "exclude_hr": {
+      "type": "boolean",
+      "title": "排除 H&R"
+    },
+    "auto_cleanup_files": {
+      "type": "boolean",
+      "title": "自动清理文件"
+    },
+    "delete_on_free_expired": {
+      "type": "boolean",
+      "title": "免费到期自动删除"
+    },
+    "categories": {
+      "type": "array",
+      "title": "允许分类",
+      "items": {
+        "type": "string",
+        "enum": ["movie", "tv", "anime", "documentary", "music", "game", "av", "other"]
+      },
+      "uniqueItems": true
+    }
+  }
+}

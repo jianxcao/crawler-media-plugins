@@ -1,0 +1,76 @@
+manifest_version = 1
+id = "cm.checkin"
+name = "站点自动签到"
+version = "1.0.0"
+api = "1.0.0"
+license = "MIT"
+authors = ["crawler-media"]
+description = "每日自动遍历已启用 PT 站点执行签到维护，记录最近运行摘要并支持手动会话校验。"
+config_schema = "schemas/config.schema.json"
+state_schema = 1
+
+[[components]]
+id = "runner"
+entry = "components/checkin.wasm"
+world = "crawler:plugin/task-plugin@1.0.0"
+permissions = [
+  "kv",
+  "read:sites",
+  "command:site.maintenance",
+  "command:site.check-in",
+  "command:site.verify-session",
+]
+
+[[components.tasks]]
+id = "check-in"
+input_schema = "schemas/task.schema.json"
+concurrency_key = "check-in"
+
+[components.tasks.schedule]
+kind = "interval"
+seconds = 86400
+
+[ui]
+kind = "federation-react"
+contract = "1.0.0"
+remote_name = "cmCheckin"
+entry = "ui/assets/remoteEntry.js"
+asset_manifest = "ui/asset-manifest.json"
+react = "19.3.0"
+react_dom = "19.3.0"
+capabilities = [
+  "read:sites",
+  "read:history",
+  "command:site.maintenance",
+  "command:site.check-in",
+  "command:site.verify-session",
+  "task:run:check-in",
+]
+
+[[ui.surfaces]]
+id = "config"
+kind = "config"
+expose = "./Config"
+title = "签到设置"
+icon = "sliders"
+
+[[ui.surfaces]]
+id = "page"
+kind = "page"
+expose = "./Page"
+title = "站点签到"
+icon = "calendar-check"
+
+[[ui.surfaces]]
+id = "app"
+kind = "app"
+expose = "./App"
+title = "签到工作台"
+icon = "calendar-check"
+
+[[ui.surfaces]]
+id = "dashboard"
+kind = "dashboard"
+expose = "./Dashboard"
+title = "签到概览"
+icon = "check-circle"

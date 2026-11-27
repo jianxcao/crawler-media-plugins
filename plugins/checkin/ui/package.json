@@ -1,0 +1,14 @@
+{
+  "name": "@crawler-media/cm-checkin-ui",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@crawler-media/plugin-ui-sdk": "workspace:*",
+    "@crawler-media/plugin-ui-kit": "workspace:*"
+  },
+  "peerDependencies": {
+    "react": "19.3.0",
+    "react-dom": "19.3.0"
+  }
+}

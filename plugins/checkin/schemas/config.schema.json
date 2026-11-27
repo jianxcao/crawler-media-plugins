@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "title": "站点自动签到配置",
+  "additionalProperties": false,
+  "properties": {
+    "interval_secs": {
+      "type": "integer",
+      "title": "巡检周期（秒）",
+      "description": "自动执行全站签到的调度周期。",
+      "minimum": 3600,
+      "maximum": 86400,
+      "default": 86400,
+      "x-ui": {
+        "widget": "interval",
+        "unit": "s",
+        "order": 1,
+        "help": "允许范围 3600 ~ 86400 秒（默认 86400 秒，即每 24 小时执行一次）。"
+      }
+    },
+    "site_id": {
+      "type": "string",
+      "title": "默认目标站点",
+      "description": "可选指定单个优先签到的站点 ID；留空时按站点列表或全部已启用站点执行。",
+      "minLength": 1,
+      "maxLength": 128,
+      "x-ui": {
+        "widget": "site",
+        "order": 2
+      }
+    },
+    "sites": {
+      "type": "array",
+      "title": "限定签到站点列表",
+      "description": "可选限定参与自动签到的站点 ID 列表；留空表示遍历全部已启用站点。",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128
+      },
+      "uniqueItems": true,
+      "maxItems": 200,
+      "default": [],
+      "x-ui": {
+        "widget": "multi-select",
+        "order": 3
+      }
+    }
+  }
+}

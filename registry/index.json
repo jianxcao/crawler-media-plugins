@@ -1,0 +1,63 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-11-27T08:39:54.538Z",
+  "repository": {
+    "id": "official",
+    "name": "crawler-media Official Plugins"
+  },
+  "plugins": [
+    {
+      "id": "cm.boost",
+      "name": "自动刷流",
+      "version": "1.0.0",
+      "description": "PT 站点自动刷流、Free 选种过滤、空间预算配额门禁、低水位动态淘汰与多站独立规则插件。",
+      "authors": [
+        "crawler-media"
+      ],
+      "license": "MIT",
+      "package_url": "https://raw.githubusercontent.com/jianxcao/crawler-media-plugins/main/dist/cm.boost-1.0.0.cmplugin",
+      "signature_url": "https://raw.githubusercontent.com/jianxcao/crawler-media-plugins/main/dist/cm.boost-1.0.0.cmplugin.minisig",
+      "sha256": "80f431c4e46a2dc4ba6f692d509a076a5f0f7763786a690ad742a81dc0881aba",
+      "capabilities": [
+        "kv",
+        "read:sites",
+        "read:downloads",
+        "read:boost",
+        "command:boost.run",
+        "command:indexer.search",
+        "command:indexer.rss",
+        "command:downloader.add",
+        "command:downloader.control",
+        "command:downloader.delete-task",
+        "command:downloader.prepare-cleanup",
+        "command:downloader.delete-files",
+        "hooks:download.before",
+        "task:run:traffic-cycle"
+      ],
+      "homepage": "https://github.com/jianxcao/crawler-media-plugins/tree/main/plugins/boost"
+    },
+    {
+      "id": "cm.checkin",
+      "name": "站点自动签到",
+      "version": "1.0.0",
+      "description": "每日自动遍历已启用 PT 站点执行签到维护，记录最近运行摘要并支持手动会话校验。",
+      "authors": [
+        "crawler-media"
+      ],
+      "license": "MIT",
+      "package_url": "https://raw.githubusercontent.com/jianxcao/crawler-media-plugins/main/dist/cm.checkin-1.0.0.cmplugin",
+      "signature_url": "https://raw.githubusercontent.com/jianxcao/crawler-media-plugins/main/dist/cm.checkin-1.0.0.cmplugin.minisig",
+      "sha256": "521652819eef6e35b0ab63206ae66dd30fdad3e472868d58d5c03ca748a58d08",
+      "capabilities": [
+        "kv",
+        "read:sites",
+        "command:site.maintenance",
+        "command:site.check-in",
+        "command:site.verify-session",
+        "read:history",
+        "task:run:check-in"
+      ],
+      "homepage": "https://github.com/jianxcao/crawler-media-plugins/tree/main/plugins/checkin"
+    }
+  ]
+}
