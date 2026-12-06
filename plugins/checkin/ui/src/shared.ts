@@ -1,11 +1,22 @@
 import type {
-  BrowserAvailability,
   OptionView,
   PluginHostSDK,
   Receipt,
 } from "@crawler-media/plugin-ui-sdk";
 
 export type ReceiptTone = "ok" | "warn" | "danger" | "neutral";
+
+export type CheckinSiteOption = OptionView & {
+  maintenance_via?: "http" | "browser";
+};
+
+export function checkinModeLabel(site: CheckinSiteOption | undefined): string {
+  return site?.maintenance_via === "browser" ? "浏览器 CDP" : "HTTP";
+}
+
+export function checkinModeTone(site: CheckinSiteOption | undefined): ReceiptTone {
+  return site?.maintenance_via === "browser" ? "ok" : "neutral";
+}
 
 export function receiptTone(state: Receipt["state"]): ReceiptTone {
   switch (state) {
@@ -48,33 +59,29 @@ export async function loadCheckinContext(
   host: PluginHostSDK,
   selectedSiteId?: string,
 ): Promise<{
-  sites: OptionView[];
+  sites: CheckinSiteOption[];
   activeSiteId: string;
   receipts: Receipt[];
-  availability: BrowserAvailability | null;
 }> {
   const sitePage = await host.catalogs.list("sites", { limit: 100 });
-  const sites = sitePage.items;
+  const sites = sitePage.items as CheckinSiteOption[];
   const activeSiteId =
     selectedSiteId && sites.some((s) => s.id === selectedSiteId)
       ? selectedSiteId
       : (sites[0]?.id ?? "");
 
   if (!activeSiteId) {
-    return { sites, activeSiteId: "", receipts: [], availability: null };
+    return { sites, activeSiteId: "", receipts: [] };
   }
 
-  const [receiptPage, availability] = await Promise.all([
-    host.query("checkin.receipts", { site_id: activeSiteId, limit: 30 }),
-    host.browser
-      .availability({ site_id: activeSiteId, purpose: "maintenance" })
-      .catch(() => null),
-  ]);
+  const receiptPage = await host.query("checkin.receipts", {
+    site_id: activeSiteId,
+    limit: 30,
+  });
 
   return {
     sites,
     activeSiteId,
     receipts: receiptPage.items,
-    availability,
   };
 }

@@ -3,8 +3,6 @@ import "./style.css";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   isTerminalOperation,
-  type BrowserAvailability,
-  type OptionView,
   type PluginSurfaceProps,
   type Receipt,
 } from "@crawler-media/plugin-ui-sdk";
@@ -19,6 +17,9 @@ import {
 } from "@crawler-media/plugin-ui-kit";
 
 import {
+  checkinModeLabel,
+  checkinModeTone,
+  type CheckinSiteOption,
   formatIsoShort,
   loadCheckinContext,
   receiptLabel,
@@ -29,25 +30,24 @@ function CheckinBody({
   sites,
   siteId,
   receipts,
-  availability,
   busyAction,
   error,
   onSelectSite,
   onRunTask,
 }: {
-  sites: OptionView[];
+  sites: CheckinSiteOption[];
   siteId: string;
   receipts: Receipt[];
-  availability: BrowserAvailability | null;
   busyAction: string | null;
   error: string | null;
   onSelectSite: (nextId: string) => void;
   onRunTask: () => void;
 }) {
   const latest = receipts[0] ?? null;
+  const activeSite = sites.find((s) => s.id === siteId);
   return (
     <>
-      <Card title="目标站点与环境就绪度">
+      <Card title="站点与签到方式">
         <div className="cm-checkin-controls">
           <select
             aria-label="选择签到站点"
@@ -62,16 +62,15 @@ function CheckinBody({
             ))}
           </select>
 
-          {availability && (
-            <StatusPill
-              label={
-                availability.status === "ready"
-                  ? "浏览器维护可用"
-                  : `浏览器不可用 (${availability.missing_requirements.join(", ") || "未启用"})`
-              }
-              tone={availability.status === "ready" ? "ok" : "warn"}
-            />
-          )}
+          <StatusPill
+            label={`签到方式：${checkinModeLabel(activeSite)}`}
+            tone={checkinModeTone(activeSite)}
+          />
+
+          <StatusPill
+            label={latest ? `最近：${receiptLabel(latest.state)}` : "最近：暂无记录"}
+            tone={latest ? receiptTone(latest.state) : "neutral"}
+          />
 
           <button
             type="button"
@@ -215,10 +214,9 @@ function useCheckinActions(
 }
 
 export default function CheckinPage({ host }: PluginSurfaceProps) {
-  const [sites, setSites] = useState<OptionView[]>([]);
+  const [sites, setSites] = useState<CheckinSiteOption[]>([]);
   const [siteId, setSiteId] = useState<string>("");
   const [receipts, setReceipts] = useState<Receipt[]>([]);
-  const [availability, setAvailability] = useState<BrowserAvailability | null>(null);
   const [loading, setLoading] = useState(true);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -239,7 +237,6 @@ export default function CheckinPage({ host }: PluginSurfaceProps) {
         setSites(res.sites);
         setSiteId(res.activeSiteId);
         setReceipts(res.receipts);
-        setAvailability(res.availability);
       } catch (err) {
         if (seq !== reqSeqRef.current) return;
         setError((err as Error).message || "读取签到状态失败");
@@ -272,7 +269,7 @@ export default function CheckinPage({ host }: PluginSurfaceProps) {
     <div className="cm-checkin-shell">
       <PageHeader
         title="站点签到控制台"
-        subtitle="按站点查看签到回执、浏览器可用性与手动触发维护"
+        subtitle="按站点查看签到方式、签到回执与手动触发维护"
         badge={
           latest ? (
             <StatusPill label={receiptLabel(latest.state)} tone={receiptTone(latest.state)} />
@@ -312,7 +309,6 @@ export default function CheckinPage({ host }: PluginSurfaceProps) {
           sites={sites}
           siteId={siteId}
           receipts={receipts}
-          availability={availability}
           busyAction={busyAction}
           error={error}
           onSelectSite={(nextId) => {
