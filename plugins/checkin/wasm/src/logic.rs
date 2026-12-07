@@ -71,20 +71,20 @@ pub fn canonical_site_ref(raw: &str) -> &str {
 }
 
 fn collect_filter_refs(layer: &SiteFilterLayer) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut push_unique = |raw: &str| {
-        let norm = canonical_site_ref(raw);
-        if !norm.is_empty() && !out.iter().any(|existing| existing == norm) {
-            out.push(norm.to_string());
-        }
-    };
-    if let Some(sites) = &layer.sites {
-        for site in sites {
-            push_unique(site);
+    if let Some(site_id) = &layer.site_id {
+        let norm = canonical_site_ref(site_id);
+        if !norm.is_empty() {
+            return alloc::vec![norm.to_string()];
         }
     }
-    if let Some(site_id) = &layer.site_id {
-        push_unique(site_id);
+    let mut out = Vec::new();
+    if let Some(sites) = &layer.sites {
+        for site in sites {
+            let norm = canonical_site_ref(site);
+            if !norm.is_empty() && !out.iter().any(|existing| existing == norm) {
+                out.push(norm.to_string());
+            }
+        }
     }
     out
 }
@@ -232,6 +232,40 @@ mod tests {
         let (_, chosen) = select_target_sites(&sample_sites(), &plan.filter_sites);
         assert_eq!(chosen.len(), 1);
         assert_eq!(chosen[0].name, "AlphaPT");
+    }
+
+    #[test]
+    fn site_id_takes_exclusive_precedence_over_sites_in_same_layer() {
+        let cfg = r#"{"site_id":"site:site-a","sites":["site-b","site-c"]}"#;
+        let plan = resolve_run_plan(cfg, "{}").expect("plan");
+        assert_eq!(plan.filter_sites, alloc::vec!["site-a"]);
+
+        let (_, chosen) = select_target_sites(&sample_sites(), &plan.filter_sites);
+        assert_eq!(chosen.len(), 1);
+        assert_eq!(chosen[0].id, "site-a");
+
+        let inp = r#"{"site_id":"site-b","sites":["site-a"]}"#;
+        let input_plan = resolve_run_plan(cfg, inp).expect("input plan");
+        assert_eq!(input_plan.filter_sites, alloc::vec!["site-b"]);
+    }
+
+    #[test]
+    fn empty_or_absent_site_id_falls_back_to_sites_list_or_all_sites() {
+        let cfg_with_sites = r#"{"site_id":"  ","sites":["site:site-b"]}"#;
+        let plan = resolve_run_plan(cfg_with_sites, "{}").expect("plan");
+        assert_eq!(plan.filter_sites, alloc::vec!["site-b"]);
+
+        let cfg_absent_site_id = r#"{"sites":["site-a","site-b"]}"#;
+        let plan_list = resolve_run_plan(cfg_absent_site_id, "{}").expect("plan");
+        assert_eq!(plan_list.filter_sites, alloc::vec!["site-a", "site-b"]);
+
+        let cfg_empty_both = r#"{"site_id":"site: ","sites":[]}"#;
+        let plan_all = resolve_run_plan(cfg_empty_both, "{}").expect("plan");
+        assert!(plan_all.filter_sites.is_empty());
+
+        let (enabled, chosen) = select_target_sites(&sample_sites(), &plan_all.filter_sites);
+        assert_eq!(enabled, 2);
+        assert_eq!(chosen.len(), 2);
     }
 
     #[test]

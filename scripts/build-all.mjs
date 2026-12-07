@@ -261,6 +261,28 @@ function looksLikeKeyPath(raw) {
   );
 }
 
+export function cleanStaleDistArtifacts(distDir, pluginId) {
+  if (!fs.existsSync(distDir)) return [];
+  const prefix = `${pluginId}-`;
+  const removed = [];
+  for (const entry of fs.readdirSync(distDir, { withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    const name = entry.name;
+    if (!name.startsWith(prefix)) continue;
+    let versionPart = null;
+    if (name.endsWith(".cmplugin.minisig")) {
+      versionPart = name.slice(prefix.length, -".cmplugin.minisig".length);
+    } else if (name.endsWith(".cmplugin")) {
+      versionPart = name.slice(prefix.length, -".cmplugin".length);
+    }
+    if (versionPart && /^\d/.test(versionPart)) {
+      fs.rmSync(path.join(distDir, name), { force: true });
+      removed.push(name);
+    }
+  }
+  return removed.sort((a, b) => a.localeCompare(b));
+}
+
 export function resolveSigningKeyFile(rawInput = process.env.CM_SIGNING_KEY) {
   const raw = rawInput?.trim();
   if (!raw) return null;
@@ -336,6 +358,7 @@ function main() {
       runOrThrow(crawlerBin, ["plugin", "validate", dir], REPO_ROOT);
       const outPkg = path.join(distDir, `${manifest.id}-${manifest.version}.cmplugin`);
       const sigPath = `${outPkg}.minisig`;
+      cleanStaleDistArtifacts(distDir, manifest.id);
       fs.rmSync(sigPath, { force: true });
       runOrThrow(crawlerBin, ["plugin", "pack", dir, "--output", outPkg], REPO_ROOT);
 

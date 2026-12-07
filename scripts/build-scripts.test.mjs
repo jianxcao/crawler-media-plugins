@@ -11,7 +11,11 @@ import {
   parsePluginManifestToml,
   validateJsonSchemaBasics,
 } from "./manifest.mjs";
-import { buildIndexEntry, resolveSigningKeyFile } from "./build-all.mjs";
+import {
+  buildIndexEntry,
+  cleanStaleDistArtifacts,
+  resolveSigningKeyFile,
+} from "./build-all.mjs";
 import { verifyDistAndIndex, verifyPluginDir } from "./verify-dist.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -207,5 +211,35 @@ test("verifyDistAndIndex supports unsigned HTTPS+SHA256 entries and rejects orph
     );
   } finally {
     fs.rmSync(tmpRepo, { recursive: true, force: true });
+  }
+});
+
+test("cleanStaleDistArtifacts removes older versions and signatures for only the target plugin id", () => {
+  const tmpDist = fs.mkdtempSync(path.join(os.tmpdir(), "cm-clean-dist-"));
+  try {
+    fs.writeFileSync(path.join(tmpDist, "cm.checkin-1.0.1.cmplugin"), "old-1");
+    fs.writeFileSync(path.join(tmpDist, "cm.checkin-1.0.2.cmplugin"), "old-2");
+    fs.writeFileSync(path.join(tmpDist, "cm.checkin-1.0.2.cmplugin.minisig"), "old-sig");
+    fs.writeFileSync(path.join(tmpDist, "cm.checkin-1.0.3-rc.1.cmplugin"), "old-rc");
+    fs.writeFileSync(path.join(tmpDist, "cm.boost-1.0.1.cmplugin"), "keep-boost");
+    fs.writeFileSync(path.join(tmpDist, "cm.checkin-extra-1.0.0.cmplugin"), "keep-prefix");
+    fs.writeFileSync(path.join(tmpDist, "notes.txt"), "keep-other");
+
+    const removed = cleanStaleDistArtifacts(tmpDist, "cm.checkin");
+    assert.deepEqual(removed, [
+      "cm.checkin-1.0.1.cmplugin",
+      "cm.checkin-1.0.2.cmplugin",
+      "cm.checkin-1.0.2.cmplugin.minisig",
+      "cm.checkin-1.0.3-rc.1.cmplugin",
+    ]);
+
+    const remaining = fs.readdirSync(tmpDist).sort((a, b) => a.localeCompare(b));
+    assert.deepEqual(remaining, [
+      "cm.boost-1.0.1.cmplugin",
+      "cm.checkin-extra-1.0.0.cmplugin",
+      "notes.txt",
+    ]);
+  } finally {
+    fs.rmSync(tmpDist, { recursive: true, force: true });
   }
 });

@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-07T02:03:02.131Z",
+  "generated_at": "2026-12-07T06:51:56.758Z",
   "repository": {
     "id": "official",
     "name": "crawler-media Official Plugins"
@@ -39,15 +39,15 @@
     {
       "id": "cm.checkin",
       "name": "站点自动签到",
-      "version": "1.0.2",
+      "version": "1.0.3",
       "description": "每日自动遍历已启用 PT 站点执行签到维护，记录最近运行摘要并支持手动会话校验。",
       "authors": [
         "crawler-media"
       ],
       "license": "MIT",
-      "package_url": "https://raw.githubusercontent.com/jianxcao/crawler-media-plugins/main/dist/cm.checkin-1.0.2.cmplugin",
+      "package_url": "https://raw.githubusercontent.com/jianxcao/crawler-media-plugins/main/dist/cm.checkin-1.0.3.cmplugin",
       "signature_url": null,
-      "sha256": "99e5744990e9fc34f3e73eda6baa984c105421a24757ca8bf4ab5f0579b7c45f",
+      "sha256": "9fca91c972cf91a603d8e230723ed6f37bf3ab8d0fa29ba12beb4db668e6d0b9",
       "capabilities": [
         "kv",
         "read:sites",
