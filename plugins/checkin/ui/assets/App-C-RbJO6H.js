@@ -1,1 +1,0 @@
-import{_ as o}from"./_virtual_mf___mfe_internal__cmCheckin__mf_owner__198219775583503__loadShare___mf_0_crawler_mf_2_media_mf_1_plugin_mf_2_ui_mf_2_kit__loadShare__-V3a8TU8u.js";import t from"./Page-CCkVLzbV.js";import"./shared-BwKzoARw.js";function p(r){return o(t,{...r})}export{p as default};

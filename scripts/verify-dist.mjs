@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
+  collectManifestCapabilities,
   discoverPluginDirs,
   parsePluginManifestToml,
   validateJsonSchemaBasics,
@@ -71,11 +72,12 @@ export function verifyPluginDir(pluginDir) {
       throw new Error(`${manifestPath}: component '${comp.id}' must not declare 'config' in permissions`);
     }
     const wasmPath = path.join(pluginDir, comp.entry);
-    if (fs.existsSync(wasmPath)) {
-      const wasmBytes = fs.readFileSync(wasmPath);
-      if (wasmBytes.byteLength < 8 || wasmBytes.subarray(0, 4).toString("latin1") !== "\0asm") {
-        throw new Error(`${wasmPath}: invalid WASM magic header`);
-      }
+    if (!fs.existsSync(wasmPath)) {
+      throw new Error(`${manifestPath}: missing declared WASM component at ${wasmPath}`);
+    }
+    const wasmBytes = fs.readFileSync(wasmPath);
+    if (wasmBytes.byteLength < 8 || wasmBytes.subarray(0, 4).toString("latin1") !== "\0asm") {
+      throw new Error(`${wasmPath}: invalid WASM magic header`);
     }
     for (const task of comp.tasks ?? []) {
       if (task.input_schema) {
@@ -107,9 +109,14 @@ export function verifyPluginDir(pluginDir) {
   }
 
   const uiAssetsDir = path.join(pluginDir, "ui/assets");
+  const declaredAssetPaths = new Set(assetManifest.files.map((item) => item.path));
   for (const file of walkFiles(uiAssetsDir)) {
     if (file.endsWith(".html") || file.endsWith(".map")) {
       throw new Error(`Forbidden file in UI assets: ${file}`);
+    }
+    const relPath = path.relative(pluginDir, file).split(path.sep).join("/");
+    if (!declaredAssetPaths.has(relPath)) {
+      throw new Error(`${assetManifestPath}: undeclared stray file in ui/assets/: ${relPath}`);
     }
   }
 
@@ -157,16 +164,25 @@ export function verifyPluginDir(pluginDir) {
   return manifest;
 }
 
-function verifyDistAndIndex(manifests, requireDist) {
-  const indexPath = path.join(REPO_ROOT, "registry/index.json");
-  const distDir = path.join(REPO_ROOT, "dist");
-  const distPackages = fs.existsSync(distDir)
-    ? fs.readdirSync(distDir).filter((f) => f.endsWith(".cmplugin"))
+export function verifyDistAndIndex(
+  manifests,
+  requireDist,
+  repoRoot = REPO_ROOT,
+  { runCliValidation = true } = {},
+) {
+  const indexPath = path.join(repoRoot, "registry/index.json");
+  const distDir = path.join(repoRoot, "dist");
+  const distFiles = fs.existsSync(distDir)
+    ? fs.readdirSync(distDir).sort((a, b) => a.localeCompare(b))
     : [];
+  const distPackages = distFiles.filter((f) => f.endsWith(".cmplugin"));
 
   if (!fs.existsSync(indexPath) && distPackages.length === 0) {
     if (requireDist) {
       throw new Error("Expected dist/*.cmplugin and registry/index.json, but neither exists");
+    }
+    if (distFiles.length > 0) {
+      throw new Error(`Orphaned file(s) in dist/ without registry/index.json: ${distFiles.join(", ")}`);
     }
     return { verifiedPackages: 0 };
   }
@@ -180,17 +196,56 @@ function verifyDistAndIndex(manifests, requireDist) {
     throw new Error("registry/index.json has invalid header fields");
   }
 
-  const pubKeyPath = path.join(REPO_ROOT, "keys/official-signing.pub");
-  const hasPubKey = fs.existsSync(pubKeyPath);
-  const crawlerBin = findOptionalCrawlerBin();
+  if (index.plugins.length !== manifests.length) {
+    throw new Error(
+      `registry/index.json has ${index.plugins.length} plugin(s), expected ${manifests.length}`,
+    );
+  }
 
+  const pubKeyPath = path.join(repoRoot, "keys/official-signing.pub");
+  const hasPubKey = fs.existsSync(pubKeyPath);
+  const crawlerBin = runCliValidation ? findOptionalCrawlerBin() : null;
+
+  const expectedDistFiles = new Set();
   let verifiedPackages = 0;
   for (const manifest of manifests) {
-    const entry = index.plugins.find((p) => p.id === manifest.id && p.version === manifest.version);
-    if (!entry) {
-      throw new Error(`registry/index.json is missing entry for ${manifest.id}@${manifest.version}`);
+    const matches = index.plugins.filter((p) => p.id === manifest.id);
+    if (matches.length !== 1) {
+      throw new Error(
+        `registry/index.json must contain exactly one entry for ${manifest.id}, found ${matches.length}`,
+      );
     }
+    const entry = matches[0];
+    if (entry.version !== manifest.version) {
+      throw new Error(
+        `registry/index.json version mismatch for ${manifest.id}: ${entry.version} !== ${manifest.version}`,
+      );
+    }
+
     const pkgFile = `${manifest.id}-${manifest.version}.cmplugin`;
+    expectedDistFiles.add(pkgFile);
+
+    if (
+      typeof entry.package_url !== "string" ||
+      !entry.package_url.startsWith("https://") ||
+      !entry.package_url.endsWith(`/${pkgFile}`)
+    ) {
+      throw new Error(
+        `registry/index.json invalid package_url for ${manifest.id}@${manifest.version}: ${JSON.stringify(entry.package_url)}`,
+      );
+    }
+
+    const expectedCaps = collectManifestCapabilities(manifest);
+    if (
+      !Array.isArray(entry.capabilities) ||
+      entry.capabilities.length !== expectedCaps.length ||
+      entry.capabilities.some((cap, idx) => cap !== expectedCaps[idx])
+    ) {
+      throw new Error(
+        `registry/index.json capabilities mismatch for ${manifest.id}@${manifest.version}`,
+      );
+    }
+
     const pkgPath = path.join(distDir, pkgFile);
     if (!fs.existsSync(pkgPath)) {
       throw new Error(`Missing package archive: ${pkgPath}`);
@@ -199,15 +254,32 @@ function verifyDistAndIndex(manifests, requireDist) {
     if (entry.sha256 !== actualSha) {
       throw new Error(`SHA-256 mismatch in registry/index.json for ${pkgFile}`);
     }
-    const sigPath = `${pkgPath}.minisig`;
-    if (entry.signature_url) {
+
+    const sigFile = `${pkgFile}.minisig`;
+    const sigPath = path.join(distDir, sigFile);
+    if (entry.signature_url !== null && entry.signature_url !== undefined) {
+      if (
+        typeof entry.signature_url !== "string" ||
+        !entry.signature_url.startsWith("https://") ||
+        !entry.signature_url.endsWith(`/${sigFile}`)
+      ) {
+        throw new Error(
+          `registry/index.json invalid signature_url for ${manifest.id}@${manifest.version}: ${JSON.stringify(entry.signature_url)}`,
+        );
+      }
       if (!fs.existsSync(sigPath) || fs.statSync(sigPath).size === 0) {
         throw new Error(`Missing or empty signature file required by index.json: ${sigPath}`);
       }
+      expectedDistFiles.add(sigFile);
+    } else if (entry.signature_url !== null) {
+      throw new Error(
+        `registry/index.json signature_url for ${manifest.id}@${manifest.version} must be null or HTTPS URL`,
+      );
     }
+
     if (crawlerBin) {
       const args = ["plugin", "validate", pkgPath];
-      if (fs.existsSync(sigPath) && hasPubKey) {
+      if (entry.signature_url && fs.existsSync(sigPath) && hasPubKey) {
         args.push("--trust-key", pubKeyPath);
       }
       const res = spawnSync(crawlerBin, args, { stdio: "inherit" });
@@ -216,6 +288,12 @@ function verifyDistAndIndex(manifests, requireDist) {
       }
     }
     verifiedPackages += 1;
+  }
+
+  for (const file of distFiles) {
+    if (!expectedDistFiles.has(file)) {
+      throw new Error(`Orphaned/unindexed file in dist/: ${file}`);
+    }
   }
 
   return { verifiedPackages };

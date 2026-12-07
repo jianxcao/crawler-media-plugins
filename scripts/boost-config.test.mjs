@@ -132,3 +132,80 @@ test("validateDraft catches watermark > budget, bad active_hours, duplicate rule
   d4.rules = Array.from({ length: 17 }, (_, i) => emptyRuleDraft(`s-${i}`));
   assert.ok(validateDraft(d4));
 });
+
+test("validateDraft enforces min/max seeders and size bounds globally and across merged rules", () => {
+  const badGlobalSeeders = toDraft({ min_seeders: 10, max_seeders: 5 });
+  assert.ok(validateDraft(badGlobalSeeders));
+
+  const badGlobalSize = toDraft({ min_size_bytes: 20 * GIB, max_size_bytes: 10 * GIB });
+  assert.ok(validateDraft(badGlobalSize));
+
+  const equalGlobalBounds = toDraft({
+    min_seeders: 5,
+    max_seeders: 5,
+    min_size_bytes: 10 * GIB,
+    max_size_bytes: 10 * GIB,
+  });
+  assert.equal(validateDraft(equalGlobalBounds), null);
+
+  // Rule lowers max_seeders below inherited global min_seeders
+  const badMergedRuleSeeders = toDraft({
+    min_seeders: 8,
+    rules: [{ site_id: "s1", max_seeders: 3 }],
+  });
+  assert.ok(validateDraft(badMergedRuleSeeders));
+
+  // Rule raises min_seeders above inherited global max_seeders
+  const badMergedRuleMinSeeders = toDraft({
+    min_seeders: 1,
+    max_seeders: 5,
+    rules: [{ site_id: "s1", min_seeders: 6 }],
+  });
+  assert.ok(validateDraft(badMergedRuleMinSeeders));
+
+  // Rule overrides min_size_bytes above inherited global max_size_bytes
+  const badMergedRuleSize = toDraft({
+    max_size_bytes: 10 * GIB,
+    rules: [{ site_id: "s1", min_size_bytes: 12 * GIB }],
+  });
+  assert.ok(validateDraft(badMergedRuleSize));
+
+  // Rule overrides both min and max consistently -> valid
+  const validMergedRule = toDraft({
+    min_seeders: 10,
+    max_seeders: 20,
+    min_size_bytes: 5 * GIB,
+    max_size_bytes: 10 * GIB,
+    rules: [
+      {
+        site_id: "s1",
+        min_seeders: 2,
+        max_seeders: 4,
+        min_size_bytes: 1 * GIB,
+        max_size_bytes: 2 * GIB,
+        min_leechers: 3,
+        max_pub_age_minutes: 120,
+        include_regex: "1080p",
+        exclude_regex: "CAM",
+        target_uploaded_bytes: 50 * GIB,
+        max_download_hours: 12,
+        min_avg_upspeed_bytes: 512 * KIB,
+        max_inactive_minutes: 30,
+        sequential: true,
+        first_last_piece: false,
+      },
+    ],
+  });
+  assert.equal(validateDraft(validMergedRule), null);
+  const payload = toPayload(validMergedRule);
+  assert.equal(payload.rules[0].min_leechers, 3);
+  assert.equal(payload.rules[0].max_pub_age_minutes, 120);
+  assert.equal(payload.rules[0].include_regex, "1080p");
+  assert.equal(payload.rules[0].exclude_regex, "CAM");
+  assert.equal(payload.rules[0].target_uploaded_bytes, 50 * GIB);
+  assert.equal(payload.rules[0].max_download_hours, 12);
+  assert.equal(payload.rules[0].min_avg_upspeed_bytes, 512 * KIB);
+  assert.equal(payload.rules[0].max_inactive_minutes, 30);
+  assert.equal(payload.rules[0].sequential, true);
+  assert.equal(payload.rules[0].first_last_piece, false);
+});

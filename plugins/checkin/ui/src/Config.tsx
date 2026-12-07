@@ -101,7 +101,7 @@ export default function CheckinConfig({ host, config }: PluginSurfaceProps) {
           <FormField
             label="巡检周期（秒）"
             htmlFor="checkin-interval"
-            description="允许范围：3600 ~ 86400（默认 86400 即每 24 小时一次）"
+            description="允许范围：3600 ~ 86400（默认 86400 即每 24 小时一次）；保存后自动同步定时签到调度间隔。"
             error={error ?? undefined}
           >
             <input
@@ -121,7 +121,8 @@ export default function CheckinConfig({ host, config }: PluginSurfaceProps) {
           </FormField>
 
           <FormField
-            label="默认优先站点（可选，留空表示按多选列表或全部已启用站点）"
+            label="单站限定目标（可选）"
+            description="选定后自动签到任务将仅对该站点执行（忽略下方多选列表）；留空时按多选列表或全部已启用站点执行。"
             htmlFor="checkin-default-site"
           >
             <select
@@ -135,7 +136,7 @@ export default function CheckinConfig({ host, config }: PluginSurfaceProps) {
               }}
               className="cm-checkin-select"
             >
-              <option value="">全部已启用站点</option>
+              <option value="">不限定单站（按多选列表或全部已启用站点）</option>
               {siteId.trim().length > 0 && !sites.some((s) => s.id === siteId) && (
                 <option value={siteId}>{`${siteId} (已失效)`}</option>
               )}

@@ -82,7 +82,9 @@ pub unsafe extern "C" fn cabi_realloc(
 mod guest {
     use alloc::{string::ToString, vec::Vec};
 
-    use crate::logic::{GateVerdict, evaluate_budget_gate, parse_gate_config};
+    use crate::logic::{
+        GateVerdict, evaluate_budget_gate, matches_configured_downloader, parse_gate_config,
+    };
 
     #[allow(dead_code)]
     mod wit_bindings {
@@ -95,7 +97,7 @@ mod guest {
 
     use wit_bindings::crawler::plugin::{
         boost, config, log,
-        types::{ApiError, Event, FilterInput, GateDecision, GateInput, GatePayload, Patch},
+        types::{ApiError, ErrorCode, Event, FilterInput, GateDecision, GateInput, GatePayload, Patch},
     };
     use wit_bindings::exports::crawler::plugin::{
         hooks::Guest as HooksGuest,
@@ -147,13 +149,30 @@ mod guest {
             }
 
             let downloader_id = db.plan.downloader_id.trim().to_string();
+            if !matches_configured_downloader(&gate_cfg, &downloader_id) {
+                return Ok(GateDecision::Abstain);
+            }
             let downloaders = if downloader_id.is_empty() {
                 Vec::new()
             } else {
                 alloc::vec![downloader_id.clone()]
             };
 
-            let snap = boost::snapshot(&[], &downloaders)?;
+            let snap = match boost::snapshot(&[], &downloaders) {
+                Ok(snap) => snap,
+                Err(err) if err.code == ErrorCode::PermissionDenied => {
+                    let _ = log::write(
+                        log::Level::Warn,
+                        "boost gate snapshot permission denied; abstaining",
+                        &[
+                            ("downloader_id".to_string(), downloader_id),
+                            ("message".to_string(), err.message),
+                        ],
+                    );
+                    return Ok(GateDecision::Abstain);
+                }
+                Err(err) => return Err(err),
+            };
             match evaluate_budget_gate(
                 &gate_cfg,
                 snap.used_bytes,

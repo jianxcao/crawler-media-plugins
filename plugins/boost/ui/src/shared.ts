@@ -11,7 +11,7 @@ export type BoostCategory =
   | "av";
 
 export const CORE_CATEGORY_OPTIONS: ReadonlyArray<{ id: BoostCategory; label: string }> = [
-  { id: "tv", label: "TV" },
+  { id: "tv", label: "剧集" },
   { id: "movie", label: "电影" },
   { id: "anime", label: "动漫" },
   { id: "documentary", label: "纪录片" },
@@ -84,8 +84,8 @@ export interface BoostReservationDto {
 export interface BoostLastCycleDto {
   dry_run?: boolean;
   added?: number;
-  skipped_disk?: number;
-  skipped_quota?: number;
+  skipped_disk?: boolean;
+  skipped_quota?: boolean;
   reconciled_tasks?: number;
   evicted_tasks?: number;
   cleaned_files_tasks?: number;
@@ -165,10 +165,71 @@ export function formatTimestamp(ts: number | null | undefined): string {
   return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
 }
 
-export function protectionTone(state: string): "ok" | "warn" | "danger" | "neutral" {
-  switch (state) {
-    case "eligible":
+export type StatusTone = "ok" | "warn" | "danger" | "neutral";
+
+export function diskStatusLabel(status: string): string {
+  switch (status) {
+    case "available":
+    case "ok":
+      return "可用";
+    case "degraded":
+      return "降级";
+    case "unavailable":
+      return "不可用";
+    default:
+      return status || "未知";
+  }
+}
+
+export function diskStatusTone(status: string): StatusTone {
+  switch (status) {
+    case "available":
+    case "ok":
       return "ok";
+    case "unavailable":
+      return "danger";
+    case "degraded":
+      return "warn";
+    default:
+      return "warn";
+  }
+}
+
+export function taskStateLabel(state: string): string {
+  switch (state) {
+    case "downloading":
+      return "下载中";
+    case "seeding":
+      return "做种中";
+    case "paused":
+      return "已暂停";
+    case "retained_only":
+      return "仅保留文件";
+    case "cleanup_planned":
+      return "待清理";
+    case "cleaned":
+      return "已清理";
+    default:
+      return state || "未知";
+  }
+}
+
+export function reservationStageLabel(stage: string): string {
+  switch (stage) {
+    case "tentative":
+      return "预占中";
+    case "final":
+      return "已确认";
+    case "unknown_held":
+      return "待核验";
+    default:
+      return stage || "未知";
+  }
+}
+
+export function protectionTone(state: string): StatusTone {
+  switch (state) {
+    case "protected":
     case "hr-protected":
     case "hold-protected":
     case "active-transfer":
@@ -176,6 +237,8 @@ export function protectionTone(state: string): "ok" | "warn" | "danger" | "neutr
       return "warn";
     case "blocked":
       return "danger";
+    case "eligible":
+    case "unknown":
     default:
       return "neutral";
   }
@@ -183,8 +246,14 @@ export function protectionTone(state: string): "ok" | "warn" | "danger" | "neutr
 
 export function protectionLabel(state: string): string {
   switch (state) {
+    case "protected":
+      return "受保护";
+    case "unknown":
+      return "待确认";
     case "eligible":
       return "可淘汰";
+    case "blocked":
+      return "已阻断";
     case "hr-protected":
       return "H&R 保护";
     case "hold-protected":
@@ -193,20 +262,28 @@ export function protectionLabel(state: string): string {
       return "整理转移中";
     case "library-referenced":
       return "媒体库引用";
-    case "blocked":
-      return "禁止清理";
     default:
-      return state || "未知";
+      return state || "待确认";
   }
 }
 
-export function parseCycleSummary(raw: string | null | undefined): BoostLastCycleDto | null {
-  if (!raw || !raw.trim()) return null;
-  try {
-    const parsed = JSON.parse(raw) as unknown;
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
-    return parsed as BoostLastCycleDto;
-  } catch {
-    return null;
+export function protectionDetailBadges(
+  row: BoostTaskDto,
+  nowMs = Date.now(),
+): Array<{ key: string; label: string; tone: StatusTone }> {
+  const badges: Array<{ key: string; label: string; tone: StatusTone }> = [];
+  if (row.hr_protected) {
+    badges.push({ key: "hr", label: "H&R 保护", tone: "warn" });
   }
+  const holdMs = toMillis(row.hold_until);
+  if (holdMs !== null && holdMs > nowMs) {
+    badges.push({ key: "hold", label: "保种期内", tone: "warn" });
+  }
+  if (row.library_referenced) {
+    badges.push({ key: "library", label: "媒体库引用", tone: "warn" });
+  }
+  if (row.transfer_active) {
+    badges.push({ key: "transfer", label: "整理转移中", tone: "warn" });
+  }
+  return badges;
 }

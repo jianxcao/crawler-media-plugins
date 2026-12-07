@@ -53,3 +53,16 @@
   color: inherit;
   font: inherit;
 }
+
+.cm-boost-details {
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  padding-top: 10px;
+}
+
+.cm-boost-details-summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 500;
+  opacity: 0.88;
+  user-select: none;
+}

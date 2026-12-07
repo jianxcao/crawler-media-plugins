@@ -8,21 +8,21 @@
       "content_type": "application/javascript"
     },
     {
-      "path": "ui/assets/App-B864R1_C.js",
-      "sha256": "0a3985e530efdef8f4edf10d8360a46445f720e1ad9c5a5f257c470076921dc3",
-      "size": 356,
+      "path": "ui/assets/App-BomRU4zl.js",
+      "sha256": "cd1383ccf8a0d7520162d06330704baa5ae5ba879c9c62c309dff94ccde0696a",
+      "size": 130,
       "content_type": "application/javascript"
     },
     {
-      "path": "ui/assets/Config-C0bNSzb3.js",
-      "sha256": "3129e09eac012949983f34f4c9e95d6332f414438642931b89c7b5bdbc7bf387",
-      "size": 25300,
+      "path": "ui/assets/Config-Ylp-oh40.js",
+      "sha256": "a2369c58d3652dae494daeb11272b33fec5905ed30ee8dbfe8dfce118f350f3f",
+      "size": 28824,
       "content_type": "application/javascript"
     },
     {
-      "path": "ui/assets/Dashboard-0C1toIH3.js",
-      "sha256": "38506d675d83e492e496b66d9d9dd1f4d5a3d90a15e4156a7cc069ad0433c30e",
-      "size": 1168,
+      "path": "ui/assets/Dashboard-DDGwLSQg.js",
+      "sha256": "2832b4cc41f2075a1ff7aa1e1299528ef7f52b5bd056da3eb4adfbefef55226c",
+      "size": 1339,
       "content_type": "application/javascript"
     },
     {
@@ -50,9 +50,9 @@
       "content_type": "application/javascript"
     },
     {
-      "path": "ui/assets/Page-BifX4vjQ.js",
-      "sha256": "8daf7fb00bb9a5a53a7041ab1189419ffe05a57164e19b0700f04aed6dc914d5",
-      "size": 8976,
+      "path": "ui/assets/Page-DwV0MAMb.js",
+      "sha256": "b132c7e0ada8d46567daee7c5da2af8db19fc32a4438e5529395206ab8743aef",
+      "size": 9534,
       "content_type": "application/javascript"
     },
     {
@@ -63,20 +63,20 @@
     },
     {
       "path": "ui/assets/remoteEntry.js",
-      "sha256": "742d06f7ed08e157e0fe50d92ce1b22582345ba87cb5721f32b679d708c0e6f6",
+      "sha256": "e854a08f78f81dde7474e8a76ae27f9f40b0dfc017a68ee4d6f7e40ec4dd7691",
       "size": 23713,
       "content_type": "application/javascript"
     },
     {
-      "path": "ui/assets/shared-iPxLkLtT.js",
-      "sha256": "e49eee196b895c6eadf181daabc85317ef7b35716094c9d59a037e4a5e7ce96d",
-      "size": 7896,
+      "path": "ui/assets/shared-V2ZxLl_T.js",
+      "sha256": "27cdec85fd7b5d8fa7ca0e9a1e5859838b8704cdf49178f01e3a915c9ecfb500",
+      "size": 8940,
       "content_type": "application/javascript"
     },
     {
       "path": "ui/assets/style.css",
-      "sha256": "88cd5b187991b7a543185f0136ff6142c687cf789c03d17267bdb4ef37c49112",
-      "size": 715,
+      "sha256": "e3c0f9e9bba84f41d85bbc4116797c152db99b40867c7ccbb4f60dffe6e0e9a9",
+      "size": 893,
       "content_type": "text/css"
     },
     {

@@ -22,7 +22,7 @@ jobs:
         with:
           targets: wasm32-wasip2
       - name: Install workspace JS dependencies
-        run: pnpm install --frozen-lockfile || pnpm install
+        run: pnpm install --frozen-lockfile
       - name: Run Rust unit tests for plugin guests
         run: |
           cargo test --manifest-path plugins/checkin/wasm/Cargo.toml
@@ -33,7 +33,14 @@ jobs:
           cargo build --manifest-path plugins/checkin/wasm/Cargo.toml --target wasm32-wasip2 --release
           cargo build --manifest-path plugins/boost/wasm-task/Cargo.toml --target wasm32-wasip2 --release
           cargo build --manifest-path plugins/boost/wasm-gate/Cargo.toml --target wasm32-wasip2 --release
+      - name: Run JS unit tests and TypeScript typecheck
+        run: |
+          pnpm test
+          pnpm exec tsc --noEmit -p packages/plugin-ui-sdk/tsconfig.json
+          pnpm exec tsc --noEmit -p packages/plugin-ui-kit/tsconfig.json
+          pnpm exec tsc --noEmit -p plugins/boost/ui/tsconfig.json
+          pnpm exec tsc --noEmit -p plugins/checkin/ui/tsconfig.json
       - name: Build federated UI bundles and verify repository index
         run: |
           node scripts/build-all.mjs --ui-only
-          node scripts/verify-dist.mjs
+          node scripts/verify-dist.mjs --require-dist

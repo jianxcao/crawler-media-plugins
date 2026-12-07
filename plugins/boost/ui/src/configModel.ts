@@ -409,6 +409,32 @@ export function validateDraft(draft: BoostDraft): string | null {
   ) {
     return "低水位目标不能高于总空间预算。";
   }
+
+  const globalMinSeeders = Math.max(0, Math.trunc(numOr(draft.min_seeders, 1)));
+  const globalMaxSeeders =
+    draft.max_seeders === "" || !Number.isFinite(draft.max_seeders)
+      ? null
+      : Math.max(0, Math.round(draft.max_seeders));
+  if (globalMaxSeeders !== null && globalMaxSeeders < globalMinSeeders) {
+    return "全局最高做种数不能小于最低做种数。";
+  }
+
+  const globalMinSizeBytes =
+    draft.min_size_gib === "" || !Number.isFinite(draft.min_size_gib)
+      ? null
+      : Math.max(0, Math.round(draft.min_size_gib * GIB));
+  const globalMaxSizeBytes =
+    draft.max_size_gib === "" || !Number.isFinite(draft.max_size_gib)
+      ? null
+      : Math.max(0, Math.round(draft.max_size_gib * GIB));
+  if (
+    globalMinSizeBytes !== null &&
+    globalMaxSizeBytes !== null &&
+    globalMaxSizeBytes < globalMinSizeBytes
+  ) {
+    return "全局最大体积不能小于最小体积。";
+  }
+
   if (draft.rules.length > 16) {
     return "多站点独立规则最多配置 16 条。";
   }
@@ -421,6 +447,34 @@ export function validateDraft(draft: BoostDraft): string | null {
     const rah = rule.active_hours.trim();
     if (rah && !ACTIVE_HOURS_RE.test(rah)) {
       return `站点 ${sid} 的生效时段格式需为 HH:MM-HH:MM。`;
+    }
+
+    const effectiveMinSeeders =
+      rule.min_seeders === "" || !Number.isFinite(rule.min_seeders)
+        ? globalMinSeeders
+        : Math.max(0, Math.round(rule.min_seeders));
+    const effectiveMaxSeeders =
+      rule.max_seeders === "" || !Number.isFinite(rule.max_seeders)
+        ? globalMaxSeeders
+        : Math.max(0, Math.round(rule.max_seeders));
+    if (effectiveMaxSeeders !== null && effectiveMaxSeeders < effectiveMinSeeders) {
+      return `站点 ${sid} 的最高做种数不能小于最低做种数（含全局继承值）。`;
+    }
+
+    const effectiveMinSizeBytes =
+      rule.min_size_gib === "" || !Number.isFinite(rule.min_size_gib)
+        ? globalMinSizeBytes
+        : Math.max(0, Math.round(rule.min_size_gib * GIB));
+    const effectiveMaxSizeBytes =
+      rule.max_size_gib === "" || !Number.isFinite(rule.max_size_gib)
+        ? globalMaxSizeBytes
+        : Math.max(0, Math.round(rule.max_size_gib * GIB));
+    if (
+      effectiveMinSizeBytes !== null &&
+      effectiveMaxSizeBytes !== null &&
+      effectiveMaxSizeBytes < effectiveMinSizeBytes
+    ) {
+      return `站点 ${sid} 的最大体积不能小于最小体积（含全局继承值）。`;
     }
   }
   return null;

@@ -1,1 +1,0 @@
-import{_ as o,a as e}from"./shared-iPxLkLtT.js";import r from"./Page-BifX4vjQ.js";function m(t){return o("div",{className:"cm-boost-shell",children:o(e,{title:"BrushFlow Studio (cm.boost)",description:"全量刷流配额监控、实时速率与 Free 倒计时、单任务清理与安全删文件工作台。",children:o(r,{...t})})})}export{m as default};

@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -211,8 +212,6 @@ function resolveCrawlerMediaBin() {
   const siblingCandidates = [
     path.resolve(REPO_ROOT, "../crawler-media/target/debug/crawler-media"),
     path.resolve(REPO_ROOT, "../crawler-media/target/release/crawler-media"),
-    "/Users/jianxcao/.gemini/antigravity/worktrees/crawler-media/plugin_system_development/target/release/crawler-media",
-    "/Users/jianxcao/.gemini/antigravity/worktrees/crawler-media/plugin_system_development/target/debug/crawler-media",
   ];
   for (const candidate of siblingCandidates) {
     if (fs.existsSync(candidate)) return candidate;
@@ -248,13 +247,38 @@ export function buildIndexEntry(manifest, sha256, signed, releaseBaseUrl, plugin
   return entry;
 }
 
-function resolveSigningKeyFile() {
-  const raw = process.env.CM_SIGNING_KEY?.trim();
+function looksLikeKeyPath(raw) {
+  if (raw.includes("\n") || raw.includes("\r") || raw.startsWith("untrusted comment:")) {
+    return false;
+  }
+  return (
+    raw.startsWith("/") ||
+    raw.startsWith("./") ||
+    raw.startsWith("../") ||
+    raw.startsWith("~/") ||
+    /^[A-Za-z]:[\\/]/.test(raw) ||
+    /\.(key|sec|pem|sk)$/i.test(raw)
+  );
+}
+
+export function resolveSigningKeyFile(rawInput = process.env.CM_SIGNING_KEY) {
+  const raw = rawInput?.trim();
   if (!raw) return null;
-  if (fs.existsSync(raw)) return { path: raw, cleanup: false };
-  const tmpKeyPath = `/tmp/cm-signing-${process.pid}-${Date.now()}.key`;
-  fs.writeFileSync(tmpKeyPath, `${raw}\n`, { mode: 0o600 });
-  return { path: tmpKeyPath, cleanup: true };
+  if (fs.existsSync(raw)) {
+    const stat = fs.statSync(raw);
+    if (!stat.isFile()) {
+      throw new Error(`CM_SIGNING_KEY path is not a regular file: ${raw}`);
+    }
+    return { path: raw, cleanupDir: null };
+  }
+  if (looksLikeKeyPath(raw)) {
+    throw new Error(`CM_SIGNING_KEY points to a non-existent path: ${raw}`);
+  }
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cm-signing-"));
+  fs.chmodSync(tmpDir, 0o700);
+  const tmpKeyPath = path.join(tmpDir, "signing.key");
+  fs.writeFileSync(tmpKeyPath, `${raw}\n`, { mode: 0o600, flag: "wx" });
+  return { path: tmpKeyPath, cleanupDir: tmpDir };
 }
 
 function main() {
@@ -311,14 +335,16 @@ function main() {
 
       runOrThrow(crawlerBin, ["plugin", "validate", dir], REPO_ROOT);
       const outPkg = path.join(distDir, `${manifest.id}-${manifest.version}.cmplugin`);
+      const sigPath = `${outPkg}.minisig`;
+      fs.rmSync(sigPath, { force: true });
       runOrThrow(crawlerBin, ["plugin", "pack", dir, "--output", outPkg], REPO_ROOT);
 
-      const sigPath = `${outPkg}.minisig`;
       let signed = false;
       if (signingKey) {
         runOrThrow(crawlerBin, ["plugin", "sign", outPkg, "--key", signingKey.path], REPO_ROOT);
-        signed = fs.existsSync(sigPath);
-      } else if (fs.existsSync(sigPath)) {
+        if (!fs.existsSync(sigPath) || fs.statSync(sigPath).size === 0) {
+          throw new Error(`Signing finished but signature file is missing or empty: ${sigPath}`);
+        }
         signed = true;
       }
 
@@ -336,8 +362,8 @@ function main() {
       indexPlugins.push(buildIndexEntry(manifest, hash, signed, undefined, path.basename(dir)));
     }
   } finally {
-    if (signingKey?.cleanup) {
-      fs.rmSync(signingKey.path, { force: true });
+    if (signingKey?.cleanupDir) {
+      fs.rmSync(signingKey.cleanupDir, { recursive: true, force: true });
     }
   }
 

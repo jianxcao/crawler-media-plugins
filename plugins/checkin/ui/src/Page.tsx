@@ -74,7 +74,7 @@ function CheckinBody({
 
           <button
             type="button"
-            disabled={busyAction !== null}
+            disabled={busyAction !== null || sites.length === 0}
             onClick={onRunTask}
             className="cm-plugin-btn"
           >
@@ -299,7 +299,11 @@ export default function CheckinPage({ host }: PluginSurfaceProps) {
         }
       />
 
-      {sites.length === 0 && !loading && !error ? (
+      {loading && sites.length === 0 ? (
+        <Card title="正在加载站点与签到回执">
+          <p>正在同步已接入的 PT 站点与最近签到记录，请稍候...</p>
+        </Card>
+      ) : sites.length === 0 && !error ? (
         <EmptyState
           title="尚未配置 PT 站点"
           description="请先在「设置 → 资源站点」中添加站点，再回到此页面执行签到。"

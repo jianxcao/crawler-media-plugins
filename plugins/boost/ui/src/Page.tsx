@@ -17,22 +17,37 @@ import {
   type BoostFullSnapshot,
   type BoostLastCycleDto,
   type BoostTaskDto,
+  diskStatusLabel,
+  diskStatusTone,
   formatBytes,
   formatCountdown,
   formatRatio,
   formatSpeed,
-  parseCycleSummary,
+  protectionDetailBadges,
   protectionLabel,
   protectionTone,
+  reservationStageLabel,
+  taskStateLabel,
 } from "./shared";
-
-function isDiskOk(status: string): boolean {
-  return status === "available" || status === "ok";
-}
 
 function formatProgress(permille: number | null | undefined): string {
   if (permille === null || permille === undefined || !Number.isFinite(permille)) return "-";
   return `${(permille / 10).toFixed(1)}%`;
+}
+
+function formatCycleSkipHint(cycle: BoostLastCycleDto): string {
+  const reasons: string[] = [];
+  if (cycle.skipped_disk) reasons.push("磁盘不足跳过");
+  if (cycle.skipped_quota) reasons.push("配额已满跳过");
+  const mode = cycle.dry_run ? "模拟模式" : "真实投递";
+  return reasons.length > 0 ? `${mode} · ${reasons.join("、")}` : mode;
+}
+
+function formatCycleSkipCount(cycle: BoostLastCycleDto): string {
+  const skipped = (cycle.skipped_disk ? 1 : 0) + (cycle.skipped_quota ? 1 : 0);
+  if (skipped === 0) return "未跳过";
+  if (cycle.skipped_disk && cycle.skipped_quota) return "磁盘/配额";
+  return cycle.skipped_disk ? "磁盘" : "配额";
 }
 
 function BoostTasksSection({
@@ -68,7 +83,7 @@ function BoostTasksSection({
                   <div className="cm-boost-cell">
                     <strong>{row.title?.trim() || row.info_hash.slice(0, 12)}</strong>
                     <span className="cm-boost-muted">
-                      {row.info_hash.slice(0, 10)} · {row.state} · {formatProgress(row.progress_permille)}
+                      {row.info_hash.slice(0, 10)} · {taskStateLabel(row.state)} · {formatProgress(row.progress_permille)}
                       {row.category ? ` · ${row.category}` : ""}
                     </span>
                   </div>
@@ -112,15 +127,20 @@ function BoostTasksSection({
               {
                 key: "protection",
                 header: "保护状态",
-                render: (row) => (
-                  <div className="cm-boost-row">
-                    <StatusPill
-                      label={protectionLabel(row.protection_state)}
-                      tone={protectionTone(row.protection_state)}
-                    />
-                    {row.hr_protected && <StatusPill label="H&R" tone="warn" />}
-                  </div>
-                ),
+                render: (row) => {
+                  const details = protectionDetailBadges(row);
+                  return (
+                    <div className="cm-boost-row">
+                      <StatusPill
+                        label={protectionLabel(row.protection_state)}
+                        tone={protectionTone(row.protection_state)}
+                      />
+                      {details.map((badge) => (
+                        <StatusPill key={badge.key} label={badge.label} tone={badge.tone} />
+                      ))}
+                    </div>
+                  );
+                },
               },
               {
                 key: "actions",
@@ -160,7 +180,7 @@ function BoostTasksSection({
             getRowKey={(r) => r.operation_id}
             columns={[
               { key: "op", header: "操作 ID", render: (r) => r.operation_id },
-              { key: "stage", header: "阶段", render: (r) => r.stage },
+              { key: "stage", header: "阶段", render: (r) => reservationStageLabel(r.stage) },
               {
                 key: "bytes",
                 header: "预留大小",
@@ -176,7 +196,6 @@ function BoostTasksSection({
 
 function BoostFiltersAndStats({
   snapshot,
-  lastCycle,
   sites,
   downloaders,
   siteFilter,
@@ -185,7 +204,6 @@ function BoostFiltersAndStats({
   onDownloaderFilter,
 }: {
   snapshot: BoostFullSnapshot | null;
-  lastCycle: BoostLastCycleDto | null;
   sites: OptionView[];
   downloaders: OptionView[];
   siteFilter: string;
@@ -196,7 +214,7 @@ function BoostFiltersAndStats({
   const tasks = snapshot?.tasks ?? [];
   const totalUpSpeed = tasks.reduce((sum, t) => sum + (t.upload_speed ?? 0), 0);
   const totalDlSpeed = tasks.reduce((sum, t) => sum + (t.download_speed ?? 0), 0);
-  const effectiveCycle = lastCycle ?? snapshot?.last_cycle ?? null;
+  const effectiveCycle = snapshot?.last_cycle ?? null;
 
   return (
     <>
@@ -253,8 +271,9 @@ function BoostFiltersAndStats({
             <>
               <StatBadge
                 label="最近添种 / 跳过"
-                value={`${effectiveCycle.added ?? 0} / ${(effectiveCycle.skipped_disk ?? 0) + (effectiveCycle.skipped_quota ?? 0)}`}
-                hint={effectiveCycle.dry_run ? "模拟模式" : "真实投递"}
+                value={`${effectiveCycle.added ?? 0} / ${formatCycleSkipCount(effectiveCycle)}`}
+                hint={formatCycleSkipHint(effectiveCycle)}
+                tone={effectiveCycle.skipped_disk || effectiveCycle.skipped_quota ? "warn" : "neutral"}
               />
               <StatBadge
                 label="最近淘汰 / 删文件"
@@ -274,7 +293,6 @@ function useBoostOperations(
   refresh: () => Promise<void>,
   setBusy: (v: string | null) => void,
   setError: (v: string | null) => void,
-  setLastCycle: (v: BoostLastCycleDto | null) => void,
 ) {
   const unwatchRef = useRef<(() => void) | null>(null);
   const refreshRef = useRef(refresh);
@@ -303,8 +321,19 @@ function useBoostOperations(
           unwatchRef.current?.();
           unwatchRef.current = null;
           setBusy(null);
-          const parsed = parseCycleSummary(snap.phase);
-          if (parsed) setLastCycle(parsed);
+          if (snap.state === "succeeded") {
+            host.ui.toast({ message: "刷流巡检执行完成", level: "info" });
+          } else {
+            const stateLabel =
+              snap.state === "rejected"
+                ? "被拒绝"
+                : snap.state === "cancelled"
+                  ? "已取消"
+                  : "执行失败";
+            const msg = snap.error?.trim() || `刷流巡检${stateLabel}`;
+            setError(msg);
+            host.ui.toast({ message: msg, level: "error" });
+          }
           void refreshRef.current();
         }
       });
@@ -346,7 +375,6 @@ function useBoostOperations(
 
 export default function BoostPage({ host }: PluginSurfaceProps) {
   const [snapshot, setSnapshot] = useState<BoostFullSnapshot | null>(null);
-  const [lastCycle, setLastCycle] = useState<BoostLastCycleDto | null>(null);
   const [sites, setSites] = useState<OptionView[]>([]);
   const [downloaders, setDownloaders] = useState<OptionView[]>([]);
   const [siteFilter, setSiteFilter] = useState("");
@@ -396,7 +424,6 @@ export default function BoostPage({ host }: PluginSurfaceProps) {
     refresh,
     setBusy,
     setError,
-    setLastCycle,
   );
 
   return (
@@ -407,8 +434,8 @@ export default function BoostPage({ host }: PluginSurfaceProps) {
         badge={
           snapshot ? (
             <StatusPill
-              label={`磁盘: ${snapshot.disk.status}`}
-              tone={isDiskOk(snapshot.disk.status) ? "ok" : "warn"}
+              label={`磁盘: ${diskStatusLabel(snapshot.disk.status)}`}
+              tone={diskStatusTone(snapshot.disk.status)}
             />
           ) : undefined
         }
@@ -431,7 +458,6 @@ export default function BoostPage({ host }: PluginSurfaceProps) {
 
       <BoostFiltersAndStats
         snapshot={snapshot}
-        lastCycle={lastCycle}
         sites={sites}
         downloaders={downloaders}
         siteFilter={siteFilter}

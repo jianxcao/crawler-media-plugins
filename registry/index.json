@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-06T12:59:21.025Z",
+  "generated_at": "2026-12-07T02:03:02.131Z",
   "repository": {
     "id": "official",
     "name": "crawler-media Official Plugins"
@@ -9,15 +9,15 @@
     {
       "id": "cm.boost",
       "name": "自动刷流",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "description": "PT 站点自动刷流、Free 选种过滤、空间预算配额门禁、低水位动态淘汰与多站独立规则插件。",
       "authors": [
         "crawler-media"
       ],
       "license": "MIT",
-      "package_url": "https://raw.githubusercontent.com/jianxcao/crawler-media-plugins/main/dist/cm.boost-1.0.0.cmplugin",
-      "signature_url": "https://raw.githubusercontent.com/jianxcao/crawler-media-plugins/main/dist/cm.boost-1.0.0.cmplugin.minisig",
-      "sha256": "80f431c4e46a2dc4ba6f692d509a076a5f0f7763786a690ad742a81dc0881aba",
+      "package_url": "https://raw.githubusercontent.com/jianxcao/crawler-media-plugins/main/dist/cm.boost-1.0.1.cmplugin",
+      "signature_url": null,
+      "sha256": "db12da7bbb827f84641019af1b055910bea12fe28091b803073ca946c360cc7a",
       "capabilities": [
         "kv",
         "read:sites",
@@ -39,15 +39,15 @@
     {
       "id": "cm.checkin",
       "name": "站点自动签到",
-      "version": "1.0.1",
+      "version": "1.0.2",
       "description": "每日自动遍历已启用 PT 站点执行签到维护，记录最近运行摘要并支持手动会话校验。",
       "authors": [
         "crawler-media"
       ],
       "license": "MIT",
-      "package_url": "https://raw.githubusercontent.com/jianxcao/crawler-media-plugins/main/dist/cm.checkin-1.0.1.cmplugin",
+      "package_url": "https://raw.githubusercontent.com/jianxcao/crawler-media-plugins/main/dist/cm.checkin-1.0.2.cmplugin",
       "signature_url": null,
-      "sha256": "b3a5f11cf65fe5373a1dc9e33e69b1ec93cf6567f84929b286199a3b2c167fb2",
+      "sha256": "99e5744990e9fc34f3e73eda6baa984c105421a24757ca8bf4ab5f0579b7c45f",
       "capabilities": [
         "kv",
         "read:sites",

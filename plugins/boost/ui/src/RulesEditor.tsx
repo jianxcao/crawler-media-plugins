@@ -78,6 +78,21 @@ function RuleNumInput({
   );
 }
 
+function countAdvancedOverrides(rule: BoostRuleDraft): number {
+  let count = 0;
+  if (rule.min_leechers !== "") count += 1;
+  if (rule.max_pub_age_minutes !== "") count += 1;
+  if (rule.include_regex.trim() !== "") count += 1;
+  if (rule.exclude_regex.trim() !== "") count += 1;
+  if (rule.target_uploaded_gib !== "") count += 1;
+  if (rule.max_download_hours !== "") count += 1;
+  if (rule.min_avg_upspeed_kib !== "") count += 1;
+  if (rule.max_inactive_minutes !== "") count += 1;
+  if (rule.sequential !== "inherit") count += 1;
+  if (rule.first_last_piece !== "inherit") count += 1;
+  return count;
+}
+
 function RuleItemCard({
   rule,
   index,
@@ -96,6 +111,7 @@ function RuleItemCard({
   const catOptions = ALL_CATEGORY_OPTIONS.filter(
     (c) => CORE_CATEGORY_OPTIONS.some((core) => core.id === c.id) || rule.categories.includes(c.id),
   );
+  const advancedCount = countAdvancedOverrides(rule);
 
   return (
     <Card
@@ -322,6 +338,103 @@ function RuleItemCard({
             onChange={(v) => onPatch({ download_limit_kib: v })}
           />
         </div>
+
+        <details className="cm-boost-details" open={advancedCount > 0}>
+          <summary className="cm-boost-details-summary">
+            高级覆盖条件{advancedCount > 0 ? `（已配置 ${advancedCount} 项）` : "（点击展开）"}
+          </summary>
+          <div className="cm-boost-grid" style={{ marginTop: 12 }}>
+            <RuleNumInput
+              id={`rule-min-leechers-${index}`}
+              label="最低下载人数"
+              value={rule.min_leechers}
+              disabled={disabled}
+              onChange={(v) => onPatch({ min_leechers: v })}
+            />
+
+            <RuleNumInput
+              id={`rule-pub-age-${index}`}
+              label="最大发布时间 (分钟)"
+              value={rule.max_pub_age_minutes}
+              disabled={disabled}
+              onChange={(v) => onPatch({ max_pub_age_minutes: v })}
+            />
+
+            <FormField label="标题包含正则" htmlFor={`rule-inc-regex-${index}`}>
+              <input
+                id={`rule-inc-regex-${index}`}
+                type="text"
+                placeholder="继承全局"
+                disabled={disabled}
+                value={rule.include_regex}
+                onChange={(e) => onPatch({ include_regex: e.target.value })}
+                className="cm-boost-input"
+              />
+            </FormField>
+
+            <FormField label="标题排除正则" htmlFor={`rule-exc-regex-${index}`}>
+              <input
+                id={`rule-exc-regex-${index}`}
+                type="text"
+                placeholder="继承全局"
+                disabled={disabled}
+                value={rule.exclude_regex}
+                onChange={(e) => onPatch({ exclude_regex: e.target.value })}
+                className="cm-boost-input"
+              />
+            </FormField>
+
+            <RuleNumInput
+              id={`rule-target-uploaded-${index}`}
+              label="单种达标上传量 (GiB)"
+              value={rule.target_uploaded_gib}
+              disabled={disabled}
+              onChange={(v) => onPatch({ target_uploaded_gib: v })}
+            />
+
+            <RuleNumInput
+              id={`rule-max-dl-hours-${index}`}
+              label="最长下载超时 (小时)"
+              value={rule.max_download_hours}
+              disabled={disabled}
+              onChange={(v) => onPatch({ max_download_hours: v })}
+            />
+
+            <RuleNumInput
+              id={`rule-min-avg-up-${index}`}
+              label="最低平均上传速率 (KiB/s)"
+              value={rule.min_avg_upspeed_kib}
+              disabled={disabled}
+              onChange={(v) => onPatch({ min_avg_upspeed_kib: v })}
+            />
+
+            <RuleNumInput
+              id={`rule-max-inactive-${index}`}
+              label="最长无活动时间 (分钟)"
+              value={rule.max_inactive_minutes}
+              disabled={disabled}
+              onChange={(v) => onPatch({ max_inactive_minutes: v })}
+            />
+
+            <FormField label="顺序下载" htmlFor={`rule-sequential-${index}`}>
+              <TriSelect
+                id={`rule-sequential-${index}`}
+                value={rule.sequential}
+                disabled={disabled}
+                onChange={(v) => onPatch({ sequential: v })}
+              />
+            </FormField>
+
+            <FormField label="先下载首尾分块" htmlFor={`rule-first-last-${index}`}>
+              <TriSelect
+                id={`rule-first-last-${index}`}
+                value={rule.first_last_piece}
+                disabled={disabled}
+                onChange={(v) => onPatch({ first_last_piece: v })}
+              />
+            </FormField>
+          </div>
+        </details>
       </div>
     </Card>
   );

@@ -4,20 +4,32 @@ import { useEffect, useState } from "react";
 import type { PluginSurfaceProps } from "@crawler-media/plugin-ui-sdk";
 import { ActionBar, Card, StatBadge, StatusPill } from "@crawler-media/plugin-ui-kit";
 
-import { type BoostFullSnapshot, formatBytes, formatSpeed } from "./shared";
+import {
+  type BoostFullSnapshot,
+  diskStatusLabel,
+  diskStatusTone,
+  formatBytes,
+  formatSpeed,
+} from "./shared";
 
 export default function BoostDashboard({ host }: PluginSurfaceProps) {
   const [snap, setSnap] = useState<BoostFullSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
+    setError(null);
     host
       .query("boost.snapshot", {})
       .then((res) => {
         if (!cancelled) setSnap(res as unknown as BoostFullSnapshot);
       })
-      .catch(() => undefined)
+      .catch((err) => {
+        if (!cancelled) {
+          setError((err as Error).message || "读取刷流概览失败");
+        }
+      })
       .finally(() => {
         if (!cancelled) setLoading(false);
       });
@@ -33,17 +45,21 @@ export default function BoostDashboard({ host }: PluginSurfaceProps) {
   return (
     <Card
       title="自动刷流遥测 (cm.boost)"
-      description={loading ? "正在加载配额账本..." : `托管任务 ${tasks.length} 个`}
+      description={
+        loading
+          ? "正在加载配额账本..."
+          : error
+            ? "读取刷流账本失败"
+            : `托管任务 ${tasks.length} 个`
+      }
       actions={
         snap ? (
           <StatusPill
-            label={`磁盘 ${snap.disk.status}`}
-            tone={
-              snap.disk.status === "available" || snap.disk.status === "ok"
-                ? "ok"
-                : "warn"
-            }
+            label={`磁盘 ${diskStatusLabel(snap.disk.status)}`}
+            tone={diskStatusTone(snap.disk.status)}
           />
+        ) : error ? (
+          <StatusPill label="加载失败" tone="danger" />
         ) : undefined
       }
       footer={
@@ -60,16 +76,22 @@ export default function BoostDashboard({ host }: PluginSurfaceProps) {
         />
       }
     >
-      <div className="cm-boost-stats">
-        <StatBadge label="实时速率" value={`↑ ${formatSpeed(totalUp)}`} hint={`↓ ${formatSpeed(totalDl)}`} />
-        <StatBadge label="已用空间" value={formatBytes(snap?.used_bytes)} />
-        <StatBadge label="预留空间" value={formatBytes(snap?.reserved_bytes)} />
-        <StatBadge
-          label="待清理文件"
-          value={formatBytes(snap?.retained_file_bytes)}
-          tone={(snap?.retained_file_bytes ?? 0) > 0 ? "warn" : "neutral"}
-        />
-      </div>
+      {error ? (
+        <p role="alert" className="cm-boost-muted">
+          {error}
+        </p>
+      ) : (
+        <div className="cm-boost-stats">
+          <StatBadge label="实时速率" value={`↑ ${formatSpeed(totalUp)}`} hint={`↓ ${formatSpeed(totalDl)}`} />
+          <StatBadge label="已用空间" value={formatBytes(snap?.used_bytes)} />
+          <StatBadge label="预留空间" value={formatBytes(snap?.reserved_bytes)} />
+          <StatBadge
+            label="待清理文件"
+            value={formatBytes(snap?.retained_file_bytes)}
+            tone={(snap?.retained_file_bytes ?? 0) > 0 ? "warn" : "neutral"}
+          />
+        </div>
+      )}
     </Card>
   );
 }
