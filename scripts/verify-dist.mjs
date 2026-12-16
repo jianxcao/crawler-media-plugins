@@ -202,8 +202,6 @@ export function verifyDistAndIndex(
     );
   }
 
-  const pubKeyPath = path.join(repoRoot, "keys/official-signing.pub");
-  const hasPubKey = fs.existsSync(pubKeyPath);
   const crawlerBin = runCliValidation ? findOptionalCrawlerBin() : null;
 
   const expectedDistFiles = new Set();
@@ -255,34 +253,14 @@ export function verifyDistAndIndex(
       throw new Error(`SHA-256 mismatch in registry/index.json for ${pkgFile}`);
     }
 
-    const sigFile = `${pkgFile}.minisig`;
-    const sigPath = path.join(distDir, sigFile);
-    if (entry.signature_url !== null && entry.signature_url !== undefined) {
-      if (
-        typeof entry.signature_url !== "string" ||
-        !entry.signature_url.startsWith("https://") ||
-        !entry.signature_url.endsWith(`/${sigFile}`)
-      ) {
-        throw new Error(
-          `registry/index.json invalid signature_url for ${manifest.id}@${manifest.version}: ${JSON.stringify(entry.signature_url)}`,
-        );
-      }
-      if (!fs.existsSync(sigPath) || fs.statSync(sigPath).size === 0) {
-        throw new Error(`Missing or empty signature file required by index.json: ${sigPath}`);
-      }
-      expectedDistFiles.add(sigFile);
-    } else if (entry.signature_url !== null) {
+    if (entry.signature_url !== undefined && entry.signature_url !== null) {
       throw new Error(
-        `registry/index.json signature_url for ${manifest.id}@${manifest.version} must be null or HTTPS URL`,
+        `registry/index.json must not declare signature_url for ${manifest.id}@${manifest.version}: ${JSON.stringify(entry.signature_url)}`,
       );
     }
 
     if (crawlerBin) {
-      const args = ["plugin", "validate", pkgPath];
-      if (entry.signature_url && fs.existsSync(sigPath) && hasPubKey) {
-        args.push("--trust-key", pubKeyPath);
-      }
-      const res = spawnSync(crawlerBin, args, { stdio: "inherit" });
+      const res = spawnSync(crawlerBin, ["plugin", "validate", pkgPath], { stdio: "inherit" });
       if (res.status !== 0) {
         throw new Error(`crawler-media validation failed for ${pkgPath}`);
       }

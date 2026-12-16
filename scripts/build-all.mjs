@@ -1,7 +1,6 @@
 import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -221,7 +220,7 @@ function resolveCrawlerMediaBin() {
   );
 }
 
-export function buildIndexEntry(manifest, sha256, signed, releaseBaseUrl, pluginSlug) {
+export function buildIndexEntry(manifest, sha256, releaseBaseUrl, pluginSlug) {
   const pkgFile = `${manifest.id}-${manifest.version}.cmplugin`;
   const baseUrl = (
     releaseBaseUrl ||
@@ -229,7 +228,7 @@ export function buildIndexEntry(manifest, sha256, signed, releaseBaseUrl, plugin
     "https://raw.githubusercontent.com/jianxcao/crawler-media-plugins/main/dist"
   ).replace(/\/+$/, "");
 
-  const entry = {
+  return {
     id: manifest.id,
     name: manifest.name,
     version: manifest.version,
@@ -237,28 +236,12 @@ export function buildIndexEntry(manifest, sha256, signed, releaseBaseUrl, plugin
     authors: manifest.authors ?? [],
     license: manifest.license ?? "MIT",
     package_url: `${baseUrl}/${pkgFile}`,
-    signature_url: signed ? `${baseUrl}/${pkgFile}.minisig` : null,
     sha256,
     capabilities: collectManifestCapabilities(manifest),
     homepage:
       manifest.homepage ??
       `https://github.com/jianxcao/crawler-media-plugins/tree/main/plugins/${pluginSlug ?? manifest.id.replace(/^cm\./, "")}`,
   };
-  return entry;
-}
-
-function looksLikeKeyPath(raw) {
-  if (raw.includes("\n") || raw.includes("\r") || raw.startsWith("untrusted comment:")) {
-    return false;
-  }
-  return (
-    raw.startsWith("/") ||
-    raw.startsWith("./") ||
-    raw.startsWith("../") ||
-    raw.startsWith("~/") ||
-    /^[A-Za-z]:[\\/]/.test(raw) ||
-    /\.(key|sec|pem|sk)$/i.test(raw)
-  );
 }
 
 export function cleanStaleDistArtifacts(distDir, pluginId) {
@@ -283,32 +266,11 @@ export function cleanStaleDistArtifacts(distDir, pluginId) {
   return removed.sort((a, b) => a.localeCompare(b));
 }
 
-export function resolveSigningKeyFile(rawInput = process.env.CM_SIGNING_KEY) {
-  const raw = rawInput?.trim();
-  if (!raw) return null;
-  if (fs.existsSync(raw)) {
-    const stat = fs.statSync(raw);
-    if (!stat.isFile()) {
-      throw new Error(`CM_SIGNING_KEY path is not a regular file: ${raw}`);
-    }
-    return { path: raw, cleanupDir: null };
-  }
-  if (looksLikeKeyPath(raw)) {
-    throw new Error(`CM_SIGNING_KEY points to a non-existent path: ${raw}`);
-  }
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cm-signing-"));
-  fs.chmodSync(tmpDir, 0o700);
-  const tmpKeyPath = path.join(tmpDir, "signing.key");
-  fs.writeFileSync(tmpKeyPath, `${raw}\n`, { mode: 0o600, flag: "wx" });
-  return { path: tmpKeyPath, cleanupDir: tmpDir };
-}
-
 function main() {
   const args = new Set(process.argv.slice(2));
   const uiOnly = args.has("--ui-only");
   const verifyOnly = args.has("--verify-only");
   const skipWasm = args.has("--skip-wasm");
-  const requireSign = args.has("--require-sign");
 
   if (verifyOnly) {
     runOrThrow(process.execPath, [path.join(__dirname, "verify-dist.mjs")], REPO_ROOT);
@@ -336,58 +298,24 @@ function main() {
   fs.mkdirSync(distDir, { recursive: true });
   fs.mkdirSync(registryDir, { recursive: true });
 
-  const pubKeyPath = path.join(REPO_ROOT, "keys/official-signing.pub");
-  const hasPubKey = fs.existsSync(pubKeyPath);
-  const signingKey = resolveSigningKeyFile();
-
-  if (requireSign && !signingKey) {
-    throw new Error("--require-sign set, but CM_SIGNING_KEY is missing.");
-  }
-
   const indexPlugins = [];
-  try {
-    for (const dir of pluginDirs) {
-      const manifest = parsePluginManifestToml(
-        fs.readFileSync(path.join(dir, "plugin.toml"), "utf8"),
-      );
-      if (!skipWasm) {
-        buildPluginWasms(dir);
-      }
-      buildPluginUi(dir, manifest);
-
-      runOrThrow(crawlerBin, ["plugin", "validate", dir], REPO_ROOT);
-      const outPkg = path.join(distDir, `${manifest.id}-${manifest.version}.cmplugin`);
-      const sigPath = `${outPkg}.minisig`;
-      cleanStaleDistArtifacts(distDir, manifest.id);
-      fs.rmSync(sigPath, { force: true });
-      runOrThrow(crawlerBin, ["plugin", "pack", dir, "--output", outPkg], REPO_ROOT);
-
-      let signed = false;
-      if (signingKey) {
-        runOrThrow(crawlerBin, ["plugin", "sign", outPkg, "--key", signingKey.path], REPO_ROOT);
-        if (!fs.existsSync(sigPath) || fs.statSync(sigPath).size === 0) {
-          throw new Error(`Signing finished but signature file is missing or empty: ${sigPath}`);
-        }
-        signed = true;
-      }
-
-      if (signed && hasPubKey) {
-        runOrThrow(
-          crawlerBin,
-          ["plugin", "validate", outPkg, "--trust-key", pubKeyPath],
-          REPO_ROOT,
-        );
-      } else {
-        runOrThrow(crawlerBin, ["plugin", "validate", outPkg], REPO_ROOT);
-      }
-
-      const { hash } = sha256File(outPkg);
-      indexPlugins.push(buildIndexEntry(manifest, hash, signed, undefined, path.basename(dir)));
+  for (const dir of pluginDirs) {
+    const manifest = parsePluginManifestToml(
+      fs.readFileSync(path.join(dir, "plugin.toml"), "utf8"),
+    );
+    if (!skipWasm) {
+      buildPluginWasms(dir);
     }
-  } finally {
-    if (signingKey?.cleanupDir) {
-      fs.rmSync(signingKey.cleanupDir, { recursive: true, force: true });
-    }
+    buildPluginUi(dir, manifest);
+
+    runOrThrow(crawlerBin, ["plugin", "validate", dir], REPO_ROOT);
+    const outPkg = path.join(distDir, `${manifest.id}-${manifest.version}.cmplugin`);
+    cleanStaleDistArtifacts(distDir, manifest.id);
+    runOrThrow(crawlerBin, ["plugin", "pack", dir, "--output", outPkg], REPO_ROOT);
+    runOrThrow(crawlerBin, ["plugin", "validate", outPkg], REPO_ROOT);
+
+    const { hash } = sha256File(outPkg);
+    indexPlugins.push(buildIndexEntry(manifest, hash, undefined, path.basename(dir)));
   }
 
   const indexPayload = {

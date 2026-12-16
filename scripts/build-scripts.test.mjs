@@ -14,7 +14,6 @@ import {
 import {
   buildIndexEntry,
   cleanStaleDistArtifacts,
-  resolveSigningKeyFile,
 } from "./build-all.mjs";
 import { verifyDistAndIndex, verifyPluginDir } from "./verify-dist.mjs";
 
@@ -52,60 +51,29 @@ test("validates plugin JSON schemas have single types and no additionalPropertie
   }
 });
 
-test("builds registry index entry matching repository schema", () => {
+test("builds registry index entry matching HTTPS + SHA-256 repository schema", () => {
   const manifest = parsePluginManifestToml(
     fs.readFileSync(path.join(REPO_ROOT, "plugins/boost/plugin.toml"), "utf8"),
   );
   const v = manifest.version;
-  const defaultEntry = buildIndexEntry(manifest, "deadbeef", true);
+  const defaultEntry = buildIndexEntry(manifest, "deadbeef");
   assert.equal(
     defaultEntry.package_url,
     `https://raw.githubusercontent.com/jianxcao/crawler-media-plugins/main/dist/cm.boost-${v}.cmplugin`,
   );
-  assert.equal(
-    defaultEntry.signature_url,
-    `https://raw.githubusercontent.com/jianxcao/crawler-media-plugins/main/dist/cm.boost-${v}.cmplugin.minisig`,
-  );
+  assert.equal("signature_url" in defaultEntry, false);
 
-  const entry = buildIndexEntry(manifest, "deadbeef", true, "https://example.com/releases/v1.0.0");
+  const entry = buildIndexEntry(manifest, "deadbeef", "https://example.com/releases/v1.0.0");
   assert.equal(entry.id, "cm.boost");
   assert.equal(entry.package_url, `https://example.com/releases/v1.0.0/cm.boost-${v}.cmplugin`);
-  assert.equal(
-    entry.signature_url,
-    `https://example.com/releases/v1.0.0/cm.boost-${v}.cmplugin.minisig`,
-  );
+  assert.equal("signature_url" in entry, false);
   assert.equal(entry.sha256, "deadbeef");
   assert.ok(entry.capabilities.includes("hooks:download.before"));
   assert.ok(entry.capabilities.includes("task:run:traffic-cycle"));
-
-  const unsignedEntry = buildIndexEntry(manifest, "deadbeef", false, "https://example.com/releases/v1.0.0");
-  assert.equal(unsignedEntry.signature_url, null);
 });
 
-test("resolveSigningKeyFile fails fast on missing path-like values and secures inline keys", () => {
-  assert.equal(resolveSigningKeyFile(""), null);
-  assert.throws(
-    () => resolveSigningKeyFile("/nonexistent/path/to/plugin-signing.key"),
-    /non-existent path/,
-  );
-  assert.throws(
-    () => resolveSigningKeyFile("./missing.key"),
-    /non-existent path/,
-  );
-
-  const inline = resolveSigningKeyFile("untrusted comment: test key\nRWTESTINLINEKEY");
-  assert.ok(inline);
-  assert.ok(inline.cleanupDir);
-  try {
-    const stat = fs.statSync(inline.path);
-    assert.equal(stat.mode & 0o777, 0o600);
-    assert.equal(
-      fs.readFileSync(inline.path, "utf8"),
-      "untrusted comment: test key\nRWTESTINLINEKEY\n",
-    );
-  } finally {
-    fs.rmSync(inline.cleanupDir, { recursive: true, force: true });
-  }
+test("official repository no longer ships legacy signing keys", () => {
+  assert.equal(fs.existsSync(path.join(REPO_ROOT, "keys/official-signing.pub")), false);
 });
 
 test("verifyPluginDir requires declared WASM and rejects stray ui/assets files", () => {
@@ -170,7 +138,7 @@ test("verifyDistAndIndex supports unsigned HTTPS+SHA256 entries and rejects orph
     const pkgBytes = Buffer.from("fake-cmplugin-archive");
     fs.writeFileSync(path.join(tmpRepo, "dist", pkgFile), pkgBytes);
     const sha = crypto.createHash("sha256").update(pkgBytes).digest("hex");
-    const entry = buildIndexEntry(manifest, sha, false);
+    const entry = buildIndexEntry(manifest, sha);
     const writeIndex = (plugins) => {
       fs.writeFileSync(
         path.join(tmpRepo, "registry/index.json"),
@@ -196,11 +164,11 @@ test("verifyDistAndIndex supports unsigned HTTPS+SHA256 entries and rejects orph
     );
     fs.rmSync(path.join(tmpRepo, "dist/cm.checkin-1.0.0.cmplugin"));
 
-    // Non-null signature_url requires non-empty .minisig file
+    // Legacy signature_url must be rejected
     writeIndex([{ ...entry, signature_url: `${entry.package_url}.minisig` }]);
     assert.throws(
       () => verifyDistAndIndex([manifest], true, tmpRepo, { runCliValidation: false }),
-      /Missing or empty signature/,
+      /must not declare signature_url/,
     );
 
     // Capabilities mismatch must fail
