@@ -9,6 +9,16 @@
 | `cm.checkin` | `1.0.3` | **站点自动签到**：负责每日自动遍历已启用 PT 站点执行签到维护与会话状态校验，在插件工作台和站点面板展示最近运行摘要与签到回执（宿主不再内置非插件定时签到任务）。配合主机内置的 `builtin.nexusphp-maintenance` / CDP 浏览器引擎完成 HTTP 与浏览器签到。 |
 | `cm.boost` | `1.0.1` | **自动刷流**：支持剧集/电影/动漫/纪录片/音乐分类筛选、免费/2x免费/非HR/做种数/吸血数/体积/发布时间/正则/时段/站点分享率目标过滤、磁盘空间保护、总配额硬上限与低水位动态淘汰（H&R/保种期/媒体库硬链/传输中/同文件多站保底保护）、免费到期保护（仅中断未完成下载）与做种条件删除、多站点独立规则覆盖以及全局配额订阅门禁。 |
 
+## 文档与第三方插件开发
+
+想了解本仓库目录结构，或从零开发/发布你自己的 `.cmplugin` 插件，请阅读 [`docs/`](docs/README.md)：
+
+- **[仓库结构与文档导航](docs/README.md)** — `wit/`、`packages/`、`plugins/`、`scripts/`、`registry/` 职责总览与整体架构
+- **[快速上手（从零开发插件）](docs/getting-started.md)** — 环境准备、最小插件目录骨架、`plugin.toml` / Schema、本地打包与宿主调试
+- **[后端 WASM 与 WIT 契约指南](docs/backend-wasm.md)** — 7 种 WIT World、权限模型、Rust `wasm32-wasip2` 组件模板与最佳实践
+- **[前端微组件（UI）开发指南](docs/frontend-ui.md)** — React 19 Module Federation、`@crawler-media/plugin-ui-sdk` / `plugin-ui-kit` 用法与 Vite 约束
+- **[打包、校验与第三方仓库发布](docs/publishing.md)** — 全量自检命令、自托管第三方插件市场源（`registry/index.json`）与 PR 清单
+
 ## 在线仓库地址（Market）
 
 - Raw Registry Index: `https://raw.githubusercontent.com/jianxcao/crawler-media-plugins/main/registry/index.json`

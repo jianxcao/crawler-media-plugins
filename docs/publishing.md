@@ -1,0 +1,100 @@
+# 打包、校验与第三方插件源发布指南
+
+本指南说明如何验证插件产物、托管你自己的第三方插件市场源，以及向本官方仓库提交 PR 的检查要求。
+
+---
+
+## 1. 本地全量构建与自检
+
+在本仓库根目录下执行：
+
+```sh
+# 1. 安装前端依赖
+pnpm install --frozen-lockfile
+
+# 2. 跑后端 Rust 业务单测
+cargo test --manifest-path plugins/checkin/wasm/Cargo.toml
+cargo test --manifest-path plugins/boost/wasm-task/Cargo.toml
+cargo test --manifest-path plugins/boost/wasm-gate/Cargo.toml
+
+# 3. 编译 WASM + 前端微组件 + 打包 dist/*.cmplugin + 重写 registry/index.json
+CM_PLUGIN_CLI=/path/to/crawler-media node scripts/build-all.mjs
+
+# 4. 跑脚本单测 + TypeScript 类型检查 + 产物完整性校验
+pnpm test
+pnpm exec tsc --noEmit -p packages/plugin-ui-sdk/tsconfig.json
+pnpm exec tsc --noEmit -p packages/plugin-ui-kit/tsconfig.json
+pnpm exec tsc --noEmit -p plugins/checkin/ui/tsconfig.json
+pnpm exec tsc --noEmit -p plugins/boost/ui/tsconfig.json
+node scripts/verify-dist.mjs --require-dist
+```
+
+### 常用局部构建参数
+- `node scripts/build-all.mjs --ui-only`：仅重新编译所有插件前端微组件并刷新 `ui/asset-manifest.json`（不重新编译 WASM 或打包 `.cmplugin`）。
+- `node scripts/build-all.mjs --skip-wasm`：跳过 `cargo build`，复用已有 `components/*.wasm` 直接重建 UI 与 `.cmplugin`。
+- `node scripts/build-all.mjs --verify-only`：仅执行 `verify-dist.mjs` 校验。
+
+### `verify-dist.mjs` 强制校验项
+- `plugin.toml` 合法、`manifest_version == 1`，组件未声明隐式 `config` 权限；
+- `schemas/*.json` 合法，无联合数组类型、无 `additionalProperties: true`；
+- 每个声明的 `.wasm` 存在且具备有效 `\0asm` 魔数；
+- `ui/assets/` 内无 `.html` / `.map`、无 React 运行时泄漏、无未在 `ui/asset-manifest.json` 登记的游离文件，且每个文件 SHA-256 精确匹配；
+- `dist/` 下只有 `registry/index.json` 当前索引引用的最新 `.cmplugin` 归档（`build-all.mjs` 会自动清理旧版本产物），且 `sha256`、`capabilities` 与 manifest 完全一致。
+
+---
+
+## 2. 发布自己的第三方插件仓库源（Market Repository）
+
+第三方开发者无需合并进官方仓库，只需把自己的 `.cmplugin` 与一个静态 `index.json` 托管在任意支持 **HTTPS** 的静态空间（如 GitHub 仓库 Raw、GitHub Pages、Cloudflare R2/Pages 等），即可在 `crawler-media` 的「插件市场」中一键安装与升级。
+
+### 最小 `index.json` 格式
+
+```json
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-16T12:00:00.000Z",
+  "repository": {
+    "id": "my-community-repo",
+    "name": "My Community Plugins"
+  },
+  "plugins": [
+    {
+      "id": "org.example.hello",
+      "name": "示例插件",
+      "version": "0.1.0",
+      "description": "一句话说明插件用途。",
+      "authors": ["your-name"],
+      "license": "MIT",
+      "package_url": "https://raw.githubusercontent.com/<you>/<repo>/main/dist/org.example.hello-0.1.0.cmplugin",
+      "sha256": "<64 位小写十六进制 SHA-256>",
+      "capabilities": ["kv"],
+      "homepage": "https://github.com/<you>/<repo>"
+    }
+  ]
+}
+```
+
+### 字段与安全要求
+- `schema_version` 固定为 `1`。
+- `package_url` 必须为公网可达的 **HTTPS** 链接（宿主通过 `net-guard` 禁止私有网段/回环地址）。
+- `sha256` 必须与 `.cmplugin` 实际字节流的 SHA-256 一致，下载后不匹配会被宿主拒绝安装。
+- `capabilities` 应汇总该插件所有组件 `permissions` 与 `[ui].capabilities`（去重）。
+- 不需要提供任何签名密钥或 `.minisig` 文件；宿主通过 **HTTPS + SHA-256 + 管理员权限审核确认** 保证安全。
+
+### 在宿主中接入第三方源
+1. 管理员登录 `crawler-media`，进入 **「设置 -> 插件 -> 插件市场」**。
+2. 点击 **「管理插件仓库」**，新增仓库源：填入自定义 ID、展示名称以及你的 `https://.../index.json` 地址并启用。
+3. 保存后刷新市场列表，即可像官方插件一样在线浏览、安装和升级；后续发新版本时只需更新 `.cmplugin`、递增 SemVer 版本号并更新 `index.json` 中的 `version` / `package_url` / `sha256`。
+
+> 也可直接使用 `CM_RELEASE_BASE_URL=https://... node scripts/build-all.mjs` 替换索引中的包体下载基础 URL。
+
+---
+
+## 3. 向官方仓库提交 PR 检查清单
+
+如果你希望把插件贡献或改动提交到本官方仓库，请先确认：
+
+1. **新插件构建接入**：新增插件放在 `plugins/<slug>/` 下；若新增 WASM crate，在 [`scripts/build-all.mjs`](../scripts/build-all.mjs) 的 `WASM_CRATE_TARGET_MAP` 中补充目标映射，并在 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) 中加入对应 `cargo test` / `cargo build` / `tsc --noEmit`。
+2. **版本号与产物同步**：改动插件源码后务必递增 `plugin.toml` 的 `version`，重新运行 `build-all.mjs` 更新 `dist/*.cmplugin` 和 `registry/index.json`，确保不残留旧版 `.cmplugin`。
+3. **CI 全绿**：本地跑通 Rust 单测、`pnpm test`、`tsc --noEmit` 与 `node scripts/verify-dist.mjs --require-dist`。
+4. **文档同步**：如新增插件或变更配置/权限/能力，请同步更新根 [`README.md`](../README.md) 与 [`docs/`](./README.md)。

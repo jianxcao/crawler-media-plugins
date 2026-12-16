@@ -1,0 +1,80 @@
+# crawler-media 插件开发文档
+
+本目录面向希望理解本仓库结构、参考官方插件源码、或独立开发第三方 `.cmplugin` 插件的开发者。
+
+## 文档导航
+
+| 文档 | 适合场景 |
+|---|---|
+| [快速上手（从零开发插件）](./getting-started.md) | 搭建开发环境、创建最小可用插件、打包 `.cmplugin` 并在本地宿主调试 |
+| [后端 WASM 与 WIT 契约指南](./backend-wasm.md) | 理解 `wasm32-wasip2` 沙箱、7 种 WIT World、权限模型、定时任务与 Hook 写法 |
+| [前端微组件（UI）开发指南](./frontend-ui.md) | 使用 React 19 Module Federation、`plugin-ui-sdk` 与 `plugin-ui-kit` 编写插件页面 |
+| [打包、校验与第三方仓库发布](./publishing.md) | `build-all.mjs` / `verify-dist.mjs` 规范、自建插件市场源（`registry/index.json`）与 PR 清单 |
+
+---
+
+## 仓库目录结构
+
+```text
+crawler-media-plugins/
+├── README.md                     # 仓库首页与插件总览
+├── docs/                         # 架构说明与第三方插件开发文档（本目录）
+├── wit/                          # 宿主与插件共享的 WIT 接口契约 (crawler:plugin@1.0.0)
+│   ├── types.wit                 # 公共数据类型（错误码、任务、事件、分页、命令、站点等）
+│   ├── services.wit              # 宿主暴露给 WASM 插件的能力接口（kv/http/site/commands/boost/...）
+│   └── worlds.wit                # 7 种组件 World 定义（task-plugin、hook-plugin、indexer-plugin 等）
+├── packages/                     # 前端共享包（pnpm workspace）
+│   ├── plugin-ui-sdk/            # @crawler-media/plugin-ui-sdk：宿主 Query/Command/Catalog/Nav 契约与 React Hooks
+│   └── plugin-ui-kit/            # @crawler-media/plugin-ui-kit：与宿主设计令牌对齐的基础 UI 组件
+├── plugins/                      # 官方插件源码目录（每个子目录对应一个独立 .cmplugin）
+│   ├── checkin/                  # cm.checkin — 站点自动签到（单组件 task-plugin + 4 个 UI Surface）
+│   │   ├── plugin.toml           # 插件清单（ID、版本、组件、权限、任务调度、UI 声明）
+│   │   ├── schemas/              # config.schema.json / task.schema.json（宿主校验与表单约束）
+│   │   ├── wasm/                 # Rust wasm32-wasip2 组件源码（独立 Cargo crate）
+│   │   ├── components/           # 构建产出的 .wasm 成品（打包进 .cmplugin）
+│   │   └── ui/                   # React 19 + Vite Module Federation 前端源码与 asset-manifest.json
+│   └── boost/                    # cm.boost — 自动刷流（双组件：task-plugin + hook-plugin + 4 个 UI Surface）
+│       ├── plugin.toml
+│       ├── schemas/
+│       ├── wasm-task/            # 周期刷流调度组件 (boost_task.wasm)
+│       ├── wasm-gate/            # download.before 门控组件 (boost_gate.wasm)
+│       ├── components/
+│       └── ui/
+├── scripts/                      # 构建、索引生成与完整性校验脚本
+│   ├── manifest.mjs              # plugin.toml 解析、能力汇总与 JSON Schema 基础校验
+│   ├── build-all.mjs             # 一键编译 WASM/UI、打包 dist/*.cmplugin 并生成 registry/index.json
+│   ├── verify-dist.mjs           # 校验插件源码、UI 资产清单、dist 包体 SHA-256 与索引一致性
+│   └── *.test.mjs                # 构建与配置单测（node --test）
+├── dist/                         # 已发布的 .cmplugin 成品归档（与 registry/index.json 一一对应）
+├── registry/
+│   └── index.json                # 插件市场索引文件（HTTPS + SHA-256）
+└── .github/workflows/ci.yml      # GitHub Actions 持续集成（WASM 单测/构建 + TS 校验 + dist 校验）
+```
+
+## 整体运行架构
+
+```text
+┌─────────────────────────────────────────────────────────────────────────┐
+│                         crawler-media 宿主进程                           │
+│                                                                         │
+│  ┌─────────────────────┐      WIT (Component Model)      ┌───────────┐  │
+│  │  Wasmtime 沙箱运行时 │ ◄─────────────────────────────► │ *.wasm    │  │
+│  │  • 权限/配额/超时门禁 │   import: kv/http/site/commands │ 插件后端   │  │
+│  │  • SSRF 网络守卫     │   export: lifecycle + world     │           │  │
+│  └─────────────────────┘                                 └───────────┘  │
+│                                                                         │
+│  ┌─────────────────────┐    @crawler-media/plugin-ui-sdk ┌───────────┐  │
+│  │  宿主 React 19 前端  │ ◄─────────────────────────────► │ remoteEntry│  │
+│  │  • Module Federation │   host.query / commands / nav   │ 插件前端   │  │
+│  │  • 同源受控资源加载   │   config / tasks / catalogs     │           │  │
+│  └─────────────────────┘                                 └───────────┘  │
+└─────────────────────────────────────────────────────────────────────────┘
+```
+
+### 关键设计原则
+
+1. **后端零特权沙箱**：插件后端编译为 `wasm32-wasip2` Component，默认无文件系统、无宿主数据库直连、无任意网络访问；所有能力都通过 WIT 接口经宿主权限校验后调用。
+2. **权限最小化与显式授权**：组件在 `plugin.toml` 中声明 `permissions`，UI 在 `[ui].capabilities` 中声明前端能力。管理员安装/升级插件时，宿主会展示权限清单并要求显式确认。
+3. **声明式周期任务**：插件不能在运行时私自往宿主任务队列注入未声明的后台任务；周期任务必须在 `plugin.toml` 的 `[[components.tasks]]` 静态声明，由宿主统一投影到任务调度系统并受管理员启停控制。
+4. **前端共享 React 运行时**：插件前端以 Module Federation 方式加载，必须复用宿主提供的 `react`、`react-dom`、`@crawler-media/plugin-ui-sdk` 与 `@crawler-media/plugin-ui-kit`，严禁把 React 运行时重复打进插件包。
+5. **简洁的分发校验**：在线市场仓库通过 **HTTPS + `registry/index.json` 包体 SHA-256 摘要 + 管理员权限确认** 保证安全，无需维护复杂的签名公私钥体系。
