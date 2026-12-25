@@ -1,6 +1,6 @@
 # crawler-media 官方插件库 (Official Plugins)
 
-本仓库托管 [crawler-media](https://github.com/jianxcao/crawler-media) 的官方独立扩展插件，采用 WebAssembly (`wasm32-wasip2` Component Model) 后端沙箱 + React 19 Module Federation 前端微组件打包为 `.cmplugin` 归档，并通过 `registry/index.json` 对外提供在线市场发现与一键安装/升级。
+本仓库托管 [crawler-media](https://github.com/jianxcao/crawler-media) 的官方独立扩展插件。宿主支持双运行时 `.cmplugin`：**WebAssembly (`wasm32-wasip2` Component Model) 后端沙箱** 与 **托管独立子进程 (`runtime = "process"` over UDS)**，前端均采用 React 19 Module Federation 微组件，并通过统一 `registry/index.json`（可选 `platforms` 多架构索引）对外提供在线市场发现与一键安装/升级。
 
 ## 插件清单
 
@@ -18,6 +18,7 @@
 - **[仓库结构与文档导航](docs/README.md)** — `wit/`、`packages/`、`plugins/`、`scripts/`、`registry/` 职责总览与整体架构
 - **[快速上手（从零开发插件）](docs/getting-started.md)** — 环境准备、最小插件目录骨架、`plugin.toml` / Schema、本地打包与宿主调试
 - **[后端 WASM 与 WIT 契约指南](docs/backend-wasm.md)** — 7 种 WIT World、权限模型、Rust `wasm32-wasip2` 组件模板与最佳实践
+- **[托管子进程插件开发指南](docs/backend-process.md)** — `runtime = "process"`、纯 Rust SDK、`UDS` 代理、公开 302 路由、事件与 Action 闭环
 - **[前端微组件（UI）开发指南](docs/frontend-ui.md)** — React 19 Module Federation、`@crawler-media/plugin-ui-sdk` / `plugin-ui-kit` 用法与 Vite 约束
 - **[打包、校验与第三方仓库发布](docs/publishing.md)** — 全量自检命令、自托管第三方插件市场源（`registry/index.json`）与 PR 清单
 

@@ -69,6 +69,31 @@ node scripts/verify-dist.mjs --require-dist
       "sha256": "<64 位小写十六进制 SHA-256>",
       "capabilities": ["kv"],
       "homepage": "https://github.com/<you>/<repo>"
+    },
+    {
+      "id": "org.example.pan",
+      "name": "示例网盘插件（独立进程）",
+      "version": "0.1.0",
+      "runtime": "process",
+      "description": "按宿主平台自动选择对应架构的 .cmplugin。",
+      "authors": ["your-name"],
+      "license": "MIT",
+      "platforms": {
+        "linux-amd64": {
+          "package_url": "https://raw.githubusercontent.com/<you>/<repo>/main/dist/org.example.pan-0.1.0-linux-amd64.cmplugin",
+          "sha256": "<64 位小写十六进制 SHA-256>"
+        },
+        "linux-arm64": {
+          "package_url": "https://raw.githubusercontent.com/<you>/<repo>/main/dist/org.example.pan-0.1.0-linux-arm64.cmplugin",
+          "sha256": "<64 位小写十六进制 SHA-256>"
+        },
+        "darwin-arm64": {
+          "package_url": "https://raw.githubusercontent.com/<you>/<repo>/main/dist/org.example.pan-0.1.0-darwin-arm64.cmplugin",
+          "sha256": "<64 位小写十六进制 SHA-256>"
+        }
+      },
+      "capabilities": ["library:read", "events:transfer.completed", "command:library.replace-with-strm", "endpoints", "endpoints:public", "endpoints:external-redirect"],
+      "homepage": "https://github.com/<you>/<repo>"
     }
   ]
 }
@@ -76,10 +101,12 @@ node scripts/verify-dist.mjs --require-dist
 
 ### 字段与安全要求
 - `schema_version` 固定为 `1`。
+- `runtime` 可选，默认 `"wasm"`；托管子进程插件设为 `"process"`，单包大小上限 `64 MiB`（WASM 插件为 `16 MiB`）。
+- WASM 或通用包提供顶层 `package_url` + `sha256`；多架构子进程包改为提供 `platforms`（键限 `linux-amd64` / `linux-arm64` / `darwin-arm64`），宿主自动按自身平台选包并检测 SemVer 更新。若宿主平台不在 `platforms` 内，市场页会标记为「当前平台暂不支持」。
 - `package_url` 必须为公网可达的 **HTTPS** 链接（宿主通过 `net-guard` 禁止私有网段/回环地址）。
 - `sha256` 必须与 `.cmplugin` 实际字节流的 SHA-256 一致，下载后不匹配会被宿主拒绝安装。
 - `capabilities` 应汇总该插件所有组件 `permissions` 与 `[ui].capabilities`（去重）。
-- 不需要提供任何签名密钥或 `.minisig` 文件；宿主通过 **HTTPS + SHA-256 + 管理员权限审核确认** 保证安全。
+- 不需要提供任何签名密钥或 `.minisig` 文件；宿主通过 **HTTPS + SHA-256 + 管理员权限审核确认**（独立进程插件另需在详情页显式授予执行信任）保证安全。
 
 ### 在宿主中接入第三方源
 1. 管理员登录 `crawler-media`，进入 **「设置 -> 插件 -> 插件市场」**。

@@ -8,6 +8,7 @@
 |---|---|
 | [快速上手（从零开发插件）](./getting-started.md) | 搭建开发环境、创建最小可用插件、打包 `.cmplugin` 并在本地宿主调试 |
 | [后端 WASM 与 WIT 契约指南](./backend-wasm.md) | 理解 `wasm32-wasip2` 沙箱、7 种 WIT World、权限模型、定时任务与 Hook 写法 |
+| [托管子进程插件开发指南](./backend-process.md) | 使用 `runtime = "process"`、纯 Rust SDK、`UDS` 代理、公开 302 路由、事件与 Action 闭环 |
 | [前端微组件（UI）开发指南](./frontend-ui.md) | 使用 React 19 Module Federation、`plugin-ui-sdk` 与 `plugin-ui-kit` 编写插件页面 |
 | [打包、校验与第三方仓库发布](./publishing.md) | `build-all.mjs` / `verify-dist.mjs` 规范、自建插件市场源（`registry/index.json`）与 PR 清单 |
 
