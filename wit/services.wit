@@ -37,14 +37,45 @@ interface http {
 }
 interface site {
   use types.{api-error, site-view, site-page, stats-view, page-request};
+  record site-stats-detail {
+    uploaded: option<u64>,
+    downloaded: option<u64>,
+    ratio: option<f64>,
+    bonus: option<f64>,
+    seeding: option<u32>,
+    seeding-size: option<u64>,
+    username: option<string>,
+    user-level: option<string>,
+  }
   %list: func(page: page-request) -> result<site-page, api-error>;
   get: func(handle: string) -> result<site-view, api-error>;
   stats: func(handle: string) -> result<stats-view, api-error>;
+  stats-detail: func(handle: string, refresh: bool) -> result<site-stats-detail, api-error>;
 }
 interface subscribe {
   use types.{api-error, entity-view, entity-page, page-request};
+  record subscribe-detail {
+    handle: string,
+    id: string,
+    media-id: string,
+    title: string,
+    kind: string,
+    year: option<u32>,
+    tmdb-id: option<string>,
+    douban-id: option<string>,
+    season: option<u32>,
+    episode-from: option<u32>,
+    episode-to: option<u32>,
+    tracking-state: string,
+    revision: u64,
+  }
+  record subscribe-detail-page {
+    items: list<subscribe-detail>,
+    next-cursor: option<string>,
+  }
   %list: func(page: page-request) -> result<entity-page, api-error>;
   get: func(handle: string) -> result<entity-view, api-error>;
+  list-details: func(page: page-request) -> result<subscribe-detail-page, api-error>;
 }
 interface library {
   use types.{api-error, entity-page, page-request};
@@ -98,7 +129,14 @@ interface history {
 }
 interface catalog {
   use types.{api-error, media-reference};
+  record episode-air-info {
+    episode-number: u32,
+    air-date: option<string>,
+    name: option<string>,
+  }
   lookup: func(identity: string) -> result<media-reference, api-error>;
+  season-episodes: func(tmdb-id: string, season: u32) -> result<list<episode-air-info>, api-error>;
+  movie-release: func(tmdb-id: string) -> result<option<string>, api-error>;
 }
 interface indexer-cache {
   use types.{api-error, torrent-batch, page-request};

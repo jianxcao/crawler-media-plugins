@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "dashboard_type": {
+      "type": "string",
+      "enum": ["today", "total", "all"],
+      "default": "today",
+      "title": "仪表盘显示模式"
+    },
+    "notify_type": {
+      "type": "string",
+      "enum": ["", "inc", "all"],
+      "default": "",
+      "title": "通知模式"
+    },
+    "timezone_offset_minutes": {
+      "type": "integer",
+      "minimum": -720,
+      "maximum": 840,
+      "default": 480,
+      "title": "时区偏移（分钟）"
+    },
+    "retain_days": {
+      "type": "integer",
+      "minimum": 7,
+      "maximum": 90,
+      "default": 30,
+      "title": "历史快照保留天数"
+    },
+    "site_ids": {
+      "type": "array",
+      "items": { "type": "string" },
+      "default": [],
+      "title": "统计站点范围（留空表示全部启用站点）",
+      "x-ui": { "widget": "site" }
+    }
+  }
+}

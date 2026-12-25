@@ -1,0 +1,1 @@
+import{_ as i}from"./_virtual_mf___mfe_internal__cmSiteStatistic__mf_owner__164786157036849__loadShare___mf_0_crawler_mf_2_media_mf_1_plugin_mf_2_ui_mf_2_kit__loadShare__-D8oF_1xS.js";import r from"./Page-CZLNx-bQ.js";import"./Charts-CWAXkdJJ.js";function m(t){return i(r,{...t})}export{m as default};

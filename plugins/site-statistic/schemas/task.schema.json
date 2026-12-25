@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "site_id": {
+      "type": "string",
+      "title": "指定单个站点 ID（可选）"
+    },
+    "force_refresh": {
+      "type": "boolean",
+      "default": true,
+      "title": "跳过缓存强制抓取"
+    },
+    "send_notify": {
+      "type": "boolean",
+      "title": "覆盖默认通知开关"
+    }
+  }
+}

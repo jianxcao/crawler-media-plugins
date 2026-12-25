@@ -28,11 +28,19 @@ jobs:
           cargo test --manifest-path plugins/checkin/wasm/Cargo.toml
           cargo test --manifest-path plugins/boost/wasm-task/Cargo.toml
           cargo test --manifest-path plugins/boost/wasm-gate/Cargo.toml
+          cargo test --manifest-path plugins/site-statistic/wasm-task/Cargo.toml
+          cargo test --manifest-path plugins/site-statistic/wasm-api/Cargo.toml
+          cargo test --manifest-path plugins/subscribe-reminder/wasm-task/Cargo.toml
+          cargo test --manifest-path plugins/subscribe-reminder/wasm-api/Cargo.toml
       - name: Build wasm32-wasip2 components
         run: |
           cargo build --manifest-path plugins/checkin/wasm/Cargo.toml --target wasm32-wasip2 --release
           cargo build --manifest-path plugins/boost/wasm-task/Cargo.toml --target wasm32-wasip2 --release
           cargo build --manifest-path plugins/boost/wasm-gate/Cargo.toml --target wasm32-wasip2 --release
+          cargo build --manifest-path plugins/site-statistic/wasm-task/Cargo.toml --target wasm32-wasip2 --release
+          cargo build --manifest-path plugins/site-statistic/wasm-api/Cargo.toml --target wasm32-wasip2 --release
+          cargo build --manifest-path plugins/subscribe-reminder/wasm-task/Cargo.toml --target wasm32-wasip2 --release
+          cargo build --manifest-path plugins/subscribe-reminder/wasm-api/Cargo.toml --target wasm32-wasip2 --release
       - name: Run JS unit tests and TypeScript typecheck
         run: |
           pnpm test
@@ -40,6 +48,8 @@ jobs:
           pnpm exec tsc --noEmit -p packages/plugin-ui-kit/tsconfig.json
           pnpm exec tsc --noEmit -p plugins/boost/ui/tsconfig.json
           pnpm exec tsc --noEmit -p plugins/checkin/ui/tsconfig.json
+          pnpm exec tsc --noEmit -p plugins/site-statistic/ui/tsconfig.json
+          pnpm exec tsc --noEmit -p plugins/subscribe-reminder/ui/tsconfig.json
       - name: Build federated UI bundles and verify repository index
         run: |
           node scripts/build-all.mjs --ui-only

@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "send_notify": {
+      "type": "boolean",
+      "default": false,
+      "title": "刷新后发送今日通知"
+    }
+  }
+}

@@ -31,6 +31,10 @@ const WASM_CRATE_TARGET_MAP = new Map([
   ["cm-checkin-plugin", "components/checkin.wasm"],
   ["cm-boost-task", "components/boost_task.wasm"],
   ["cm-boost-gate", "components/boost_gate.wasm"],
+  ["cm-site-statistic-task", "components/site_statistic_task.wasm"],
+  ["cm-site-statistic-api", "components/site_statistic_api.wasm"],
+  ["cm-subscribe-reminder-task", "components/subscribe_reminder_task.wasm"],
+  ["cm-subscribe-reminder-api", "components/subscribe_reminder_api.wasm"],
 ]);
 
 function walkFiles(dir) {

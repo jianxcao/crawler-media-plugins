@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "site_id": {
+      "type": "string",
+      "title": "指定单个站点 ID（可选）"
+    },
+    "send_notify": {
+      "type": "boolean",
+      "default": false,
+      "title": "刷新后发送通知"
+    }
+  }
+}

@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-07T06:51:56.758Z",
+  "generated_at": "2026-12-25T02:36:05.179Z",
   "repository": {
     "id": "official",
     "name": "crawler-media Official Plugins"
@@ -56,6 +56,47 @@
         "task:run:check-in"
       ],
       "homepage": "https://github.com/jianxcao/crawler-media-plugins/tree/main/plugins/checkin"
+    },
+    {
+      "id": "cm.site-statistic",
+      "name": "站点流量统计",
+      "version": "1.0.0",
+      "description": "自动记录各 PT 站点每日上传/下载/做种/魔力值快照，展示流量增量、趋势图表与 PB 级精度提示，并支持变更去重通知。",
+      "authors": [
+        "crawler-media"
+      ],
+      "license": "MIT",
+      "package_url": "https://raw.githubusercontent.com/jianxcao/crawler-media-plugins/main/dist/cm.site-statistic-1.0.0.cmplugin",
+      "sha256": "5836c99daa68151684e7e8ab82f2fc0e4d6ed4129e3de5d2992bf06f1e113202",
+      "capabilities": [
+        "kv",
+        "read:sites",
+        "command:notify.send",
+        "endpoints",
+        "task:run:collect"
+      ],
+      "homepage": "https://github.com/jianxcao/crawler-media-plugins/tree/main/plugins/site-statistic"
+    },
+    {
+      "id": "cm.subscribe-reminder",
+      "name": "每日订阅更新提醒",
+      "version": "1.0.0",
+      "description": "每日定时查询订阅电视剧集与电影的播映/上映日期，按批推送当天更新提醒，并在工作台展示未来数日排期。",
+      "authors": [
+        "crawler-media"
+      ],
+      "license": "MIT",
+      "package_url": "https://raw.githubusercontent.com/jianxcao/crawler-media-plugins/main/dist/cm.subscribe-reminder-1.0.0.cmplugin",
+      "sha256": "19a763460548ee3428462578fea78e25c7a2ac7cf3a41759103a26348d488ce6",
+      "capabilities": [
+        "kv",
+        "read:subscribes",
+        "read:catalog",
+        "command:notify.send",
+        "endpoints",
+        "task:run:check-updates"
+      ],
+      "homepage": "https://github.com/jianxcao/crawler-media-plugins/tree/main/plugins/subscribe-reminder"
     }
   ]
 }
