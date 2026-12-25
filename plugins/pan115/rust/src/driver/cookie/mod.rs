@@ -1,0 +1,354 @@
+//! 115 Cookie driver (file ops, directory creation, UA-bound 302 download links).
+
+pub mod appver;
+pub mod checkin;
+pub mod ec115;
+pub mod life_events;
+pub mod m115;
+pub mod qrcode;
+pub mod upload;
+
+use std::sync::Arc;
+
+use reqwest::Client;
+use tokio::sync::Mutex;
+
+use super::{
+    CloudObject, DownloadLink, DriverError, json_state_ok, json_val_to_i64, json_val_to_string,
+};
+
+#[derive(Clone, Debug)]
+pub struct CookieEndpoints {
+    pub webapi_base: String,
+    pub proapi_base: String,
+    pub passport_base: String,
+    pub life_base: String,
+    pub checkin_url: String,
+    pub upload_init_url: String,
+    pub oss_token_url: String,
+}
+
+impl Default for CookieEndpoints {
+    fn default() -> Self {
+        Self {
+            webapi_base: "https://webapi.115.com".into(),
+            proapi_base: "https://proapi.115.com".into(),
+            passport_base: "https://passportapi.115.com".into(),
+            life_base: "https://life.115.com".into(),
+            checkin_url: checkin::DEFAULT_CHECKIN_URL.into(),
+            upload_init_url: "https://uplb.115.com/4.0/initupload.php".into(),
+            oss_token_url: "https://uplb.115.com/3.0/gettoken.php".into(),
+        }
+    }
+}
+
+pub struct CookieDriver {
+    pub(crate) client: Client,
+    pub(crate) cookie: String,
+    pub(crate) endpoints: CookieEndpoints,
+    user_info: Arc<Mutex<Option<(i64, String)>>>,
+}
+
+impl CookieDriver {
+    pub fn new(client: Client, cookie: String) -> Self {
+        Self::with_endpoints(client, cookie, CookieEndpoints::default())
+    }
+
+    pub fn with_endpoints(client: Client, cookie: String, endpoints: CookieEndpoints) -> Self {
+        Self {
+            client,
+            cookie,
+            endpoints,
+            user_info: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    pub async fn ensure_user_info(&self) -> Result<(i64, String), DriverError> {
+        let mut guard = self.user_info.lock().await;
+        if let Some(info) = guard.as_ref() {
+            return Ok(info.clone());
+        }
+        let check_url = format!("{}/app/1.0/web/1.0/check/sso", self.endpoints.passport_base);
+        let check_json: serde_json::Value = self
+            .client
+            .get(check_url)
+            .header("Cookie", &self.cookie)
+            .header("User-Agent", appver::browser_user_agent())
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        let user_id = check_json
+            .pointer("/data/user_id")
+            .map(json_val_to_i64)
+            .unwrap_or(0);
+        if user_id <= 0 {
+            return Err(DriverError::Unauthorized("cookie login check returned empty user_id".into()));
+        }
+        let upload_info_url = format!("{}/app/uploadinfo", self.endpoints.proapi_base);
+        let user_key = match self
+            .client
+            .get(upload_info_url)
+            .header("Cookie", &self.cookie)
+            .header("User-Agent", appver::browser_user_agent())
+            .send()
+            .await
+        {
+            Ok(resp) => resp
+                .json::<serde_json::Value>()
+                .await
+                .ok()
+                .and_then(|v| v.get("userkey").map(json_val_to_string))
+                .unwrap_or_default(),
+            Err(_) => String::new(),
+        };
+        let info = (user_id, user_key);
+        *guard = Some(info.clone());
+        Ok(info)
+    }
+
+    pub async fn list(&self, parent_id: &str) -> Result<Vec<CloudObject>, DriverError> {
+        let cid = if parent_id.trim().is_empty() { "0" } else { parent_id.trim() };
+        let url = format!("{}/files", self.endpoints.webapi_base);
+        let mut out = Vec::new();
+        let mut offset = 0usize;
+        let limit = 1000usize;
+        loop {
+            let json: serde_json::Value = self
+                .client
+                .get(&url)
+                .header("Cookie", &self.cookie)
+                .header("User-Agent", appver::browser_user_agent())
+                .query(&[
+                    ("aid", "1"),
+                    ("cid", cid),
+                    ("o", "user_ptime"),
+                    ("asc", "0"),
+                    ("offset", &offset.to_string()),
+                    ("show_dir", "1"),
+                    ("limit", &limit.to_string()),
+                    ("format", "json"),
+                ])
+                .send()
+                .await?
+                .error_for_status()?
+                .json()
+                .await?;
+            if !json.get("state").is_some_and(json_state_ok) {
+                return Err(DriverError::Api {
+                    code: json.get("errno").map(json_val_to_i64).unwrap_or(-1),
+                    message: json
+                        .get("error")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("cookie list failed")
+                        .to_string(),
+                });
+            }
+            let arr = json
+                .get("data")
+                .and_then(|v| v.as_array())
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            for item in arr {
+                let fid = item.get("fid").map(json_val_to_string).unwrap_or_default();
+                let cid_item = item.get("cid").map(json_val_to_string).unwrap_or_default();
+                let is_dir = fid.is_empty();
+                out.push(CloudObject {
+                    id: if is_dir { cid_item.clone() } else { fid },
+                    parent_id: cid.to_string(),
+                    name: item
+                        .get("n")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                    is_dir,
+                    size: item.get("s").map(json_val_to_i64).unwrap_or(0).max(0) as u64,
+                    sha1: item
+                        .get("sha")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                    pick_code: item
+                        .get("pc")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                    updated_at: item.get("te").map(json_val_to_i64).unwrap_or(0),
+                });
+            }
+            if arr.len() < limit {
+                break;
+            }
+            offset += arr.len();
+        }
+        Ok(out)
+    }
+
+    pub async fn create_folder(&self, parent_id: &str, name: &str) -> Result<String, DriverError> {
+        let pid = if parent_id.trim().is_empty() { "0" } else { parent_id.trim() };
+        let url = format!("{}/files/add", self.endpoints.webapi_base);
+        let json: serde_json::Value = self
+            .client
+            .post(url)
+            .header("Cookie", &self.cookie)
+            .header("User-Agent", appver::browser_user_agent())
+            .form(&[("pid", pid), ("cname", name)])
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        if !json.get("state").is_some_and(json_state_ok) {
+            let errno = json.get("errno").map(json_val_to_i64).unwrap_or(-1);
+            if errno == 20004
+                && let Some(existing) = self
+                    .list(pid)
+                    .await?
+                    .into_iter()
+                    .find(|o| o.is_dir && o.name == name)
+            {
+                return Ok(existing.id);
+            }
+            return Err(DriverError::Api {
+                code: errno,
+                message: json
+                    .get("error")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("create folder failed")
+                    .to_string(),
+            });
+        }
+        Ok(json
+            .get("cid")
+            .or_else(|| json.pointer("/data/cid"))
+            .map(json_val_to_string)
+            .unwrap_or_default())
+    }
+
+    pub async fn mkdirs(&self, cloud_path: &str) -> Result<String, DriverError> {
+        let mut cur_id = "0".to_string();
+        for seg in cloud_path.split('/').filter(|s| !s.trim().is_empty()) {
+            let children = self.list(&cur_id).await?;
+            if let Some(existing) = children.into_iter().find(|o| o.is_dir && o.name == seg) {
+                cur_id = existing.id;
+            } else {
+                cur_id = self.create_folder(&cur_id, seg).await?;
+            }
+        }
+        Ok(cur_id)
+    }
+
+    pub async fn rename(&self, file_id: &str, new_name: &str) -> Result<(), DriverError> {
+        let url = format!("{}/files/batch_rename", self.endpoints.webapi_base);
+        let key = format!("files_new_name[{file_id}]");
+        let json: serde_json::Value = self
+            .client
+            .post(url)
+            .header("Cookie", &self.cookie)
+            .header("User-Agent", appver::browser_user_agent())
+            .form(&[(key.as_str(), new_name)])
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        if !json.get("state").is_some_and(json_state_ok) {
+            return Err(DriverError::Api {
+                code: json.get("errno").map(json_val_to_i64).unwrap_or(-1),
+                message: "cookie rename failed".into(),
+            });
+        }
+        Ok(())
+    }
+
+    pub async fn delete(&self, file_ids: &[String]) -> Result<(), DriverError> {
+        if file_ids.is_empty() {
+            return Ok(());
+        }
+        let url = format!("{}/rb/delete", self.endpoints.webapi_base);
+        let mut form: Vec<(String, String)> = Vec::with_capacity(file_ids.len());
+        for (idx, fid) in file_ids.iter().enumerate() {
+            form.push((format!("fid[{idx}]"), fid.clone()));
+        }
+        let json: serde_json::Value = self
+            .client
+            .post(url)
+            .header("Cookie", &self.cookie)
+            .header("User-Agent", appver::browser_user_agent())
+            .form(&form)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        if !json.get("state").is_some_and(json_state_ok) {
+            return Err(DriverError::Api {
+                code: json.get("errno").map(json_val_to_i64).unwrap_or(-1),
+                message: "cookie delete failed".into(),
+            });
+        }
+        Ok(())
+    }
+
+    pub async fn download_url_with_ua(
+        &self,
+        pick_code: &str,
+        client_ua: &str,
+    ) -> Result<DownloadLink, DriverError> {
+        let key = m115::generate_key();
+        let params = serde_json::json!({ "pickcode": pick_code }).to_string();
+        let data = m115::encode(params.as_bytes(), &key);
+        let t = chrono::Utc::now().timestamp().to_string();
+        let url = format!("{}/app/chrome/downurl", self.endpoints.proapi_base);
+        let json: serde_json::Value = self
+            .client
+            .post(url)
+            .query(&[("t", t)])
+            .header("Cookie", &self.cookie)
+            .header("User-Agent", client_ua)
+            .form(&[("data", data)])
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        if !json.get("state").is_some_and(json_state_ok) {
+            return Err(DriverError::Api {
+                code: json.get("errno").map(json_val_to_i64).unwrap_or(-1),
+                message: json
+                    .get("msg")
+                    .or_else(|| json.get("error"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("cookie downurl failed")
+                    .to_string(),
+            });
+        }
+        let encoded = json
+            .get("data")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| DriverError::Protocol("missing encoded downurl data".into()))?;
+        let plain = m115::decode(encoded, &key)?;
+        let map: serde_json::Value = serde_json::from_slice(&plain)
+            .map_err(|e| DriverError::Protocol(format!("invalid decoded downurl JSON: {e}")))?;
+        let first = map
+            .as_object()
+            .and_then(|obj| obj.values().next())
+            .ok_or_else(|| DriverError::NotFound("empty downurl result".into()))?;
+        let dl_url = first
+            .pointer("/url/url")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| DriverError::NotFound("missing url in downurl response".into()))?;
+        Ok(DownloadLink {
+            url: dl_url.to_string(),
+            file_name: first
+                .get("file_name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
+            file_size: first.get("file_size").map(json_val_to_i64).unwrap_or(0).max(0) as u64,
+            ua_used: client_ua.to_string(),
+        })
+    }
+}

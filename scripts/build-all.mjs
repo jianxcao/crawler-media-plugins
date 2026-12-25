@@ -37,6 +37,35 @@ const WASM_CRATE_TARGET_MAP = new Map([
   ["cm-subscribe-reminder-api", "components/subscribe_reminder_api.wasm"],
 ]);
 
+export function hostPlatformKey() {
+  const osMap = { darwin: "darwin", linux: "linux" };
+  const archMap = { arm64: "arm64", x64: "amd64" };
+  const osName = osMap[process.platform];
+  const archName = archMap[process.arch];
+  if (!osName || !archName) {
+    throw new Error(`Unsupported host platform for process plugin build: ${process.platform}-${process.arch}`);
+  }
+  return `${osName}-${archName}`;
+}
+
+export function updateProcessBinaryShaInToml(source, platform, sha256Hex) {
+  const header = `[process.binaries.${platform}]`;
+  const idx = source.indexOf(header);
+  if (idx === -1) {
+    throw new Error(`plugin.toml missing section ${header}`);
+  }
+  const afterHeader = source.slice(idx);
+  const nextSectionMatch = afterHeader.slice(header.length).search(/\n\[/);
+  const sectionEnd =
+    nextSectionMatch === -1 ? source.length : idx + header.length + nextSectionMatch + 1;
+  const section = source.slice(idx, sectionEnd);
+  const updated = section.replace(/^sha256\s*=\s*"[^"]*"/m, `sha256 = "${sha256Hex}"`);
+  if (updated === section && !section.includes(`sha256 = "${sha256Hex}"`)) {
+    throw new Error(`plugin.toml section ${header} missing sha256 field`);
+  }
+  return `${source.slice(0, idx)}${updated}${source.slice(sectionEnd)}`;
+}
+
 function walkFiles(dir) {
   if (!fs.existsSync(dir)) return [];
   const results = [];
@@ -201,6 +230,42 @@ function buildPluginWasms(pluginDir) {
   }
 }
 
+function buildPluginProcessBinary(pluginDir, manifest) {
+  const rustDir = path.join(pluginDir, "rust");
+  const cargoTomlPath = path.join(rustDir, "Cargo.toml");
+  if (!fs.existsSync(cargoTomlPath)) {
+    return manifest;
+  }
+  const platform = hostPlatformKey();
+  const binSpec = manifest.process?.binaries?.[platform];
+  if (!binSpec?.path) {
+    console.log(`[process] skipping ${manifest.id}: no [process.binaries.${platform}] entry`);
+    return manifest;
+  }
+  const cargoToml = fs.readFileSync(cargoTomlPath, "utf8");
+  const nameMatch = cargoToml.match(/^name\s*=\s*"([^"]+)"/m);
+  if (!nameMatch) {
+    throw new Error(`Could not find package name in ${cargoTomlPath}`);
+  }
+  const binName = nameMatch[1];
+  runOrThrow("cargo", ["build", "-j4", "--manifest-path", cargoTomlPath, "--release"], REPO_ROOT);
+  const builtBin = path.join(rustDir, "target/release", binName);
+  if (!fs.existsSync(builtBin)) {
+    throw new Error(`Built process plugin binary not found at ${builtBin}`);
+  }
+  const destBin = path.join(pluginDir, binSpec.path);
+  fs.mkdirSync(path.dirname(destBin), { recursive: true });
+  fs.copyFileSync(builtBin, destBin);
+  fs.chmodSync(destBin, 0o755);
+  const { hash } = sha256File(destBin);
+  const manifestPath = path.join(pluginDir, "plugin.toml");
+  const rawToml = fs.readFileSync(manifestPath, "utf8");
+  const updatedToml = updateProcessBinaryShaInToml(rawToml, platform, hash);
+  fs.writeFileSync(manifestPath, updatedToml, "utf8");
+  console.log(`[process] built ${manifest.id} (${platform}) -> ${path.relative(REPO_ROOT, destBin)} (${hash.slice(0, 12)}...)`);
+  return parsePluginManifestToml(updatedToml);
+}
+
 function resolveCrawlerMediaBin() {
   for (const envName of ["CM_PLUGIN_CLI", "CRAWLER_MEDIA_BIN"]) {
     const val = process.env[envName];
@@ -232,7 +297,7 @@ export function buildIndexEntry(manifest, sha256, releaseBaseUrl, pluginSlug) {
     "https://raw.githubusercontent.com/jianxcao/crawler-media-plugins/main/dist"
   ).replace(/\/+$/, "");
 
-  return {
+  const entry = {
     id: manifest.id,
     name: manifest.name,
     version: manifest.version,
@@ -246,6 +311,23 @@ export function buildIndexEntry(manifest, sha256, releaseBaseUrl, pluginSlug) {
       manifest.homepage ??
       `https://github.com/jianxcao/crawler-media-plugins/tree/main/plugins/${pluginSlug ?? manifest.id.replace(/^cm\./, "")}`,
   };
+
+  if (manifest.runtime === "process") {
+    entry.runtime = "process";
+    const binaries = manifest.process?.binaries ?? {};
+    const platforms = {};
+    for (const [plat, spec] of Object.entries(binaries)) {
+      if (spec?.path) {
+        platforms[plat] = {
+          package_url: `${baseUrl}/${pkgFile}`,
+          sha256,
+        };
+      }
+    }
+    entry.platforms = platforms;
+  }
+
+  return entry;
 }
 
 export function cleanStaleDistArtifacts(distDir, pluginId) {
@@ -275,6 +357,7 @@ function main() {
   const uiOnly = args.has("--ui-only");
   const verifyOnly = args.has("--verify-only");
   const skipWasm = args.has("--skip-wasm");
+  const skipProcess = args.has("--skip-process");
 
   if (verifyOnly) {
     runOrThrow(process.execPath, [path.join(__dirname, "verify-dist.mjs")], REPO_ROOT);
@@ -304,10 +387,14 @@ function main() {
 
   const indexPlugins = [];
   for (const dir of pluginDirs) {
-    const manifest = parsePluginManifestToml(
+    let manifest = parsePluginManifestToml(
       fs.readFileSync(path.join(dir, "plugin.toml"), "utf8"),
     );
-    if (!skipWasm) {
+    if (manifest.runtime === "process") {
+      if (!skipProcess) {
+        manifest = buildPluginProcessBinary(dir, manifest);
+      }
+    } else if (!skipWasm) {
       buildPluginWasms(dir);
     }
     buildPluginUi(dir, manifest);

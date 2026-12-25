@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "strm_output": {
+      "type": "string",
+      "title": "STRM 可写目录（strm_output 槽位）",
+      "description": "可选。授权插件批量生成 .strm 与生活事件同步写入的目录，可填写专用目录或媒体库根路径。",
+      "default": ""
+    }
+  }
+}

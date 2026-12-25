@@ -67,26 +67,53 @@ export function verifyPluginDir(pluginDir) {
   const configSchema = JSON.parse(fs.readFileSync(configSchemaPath, "utf8"));
   const schemaErrors = [...validateJsonSchemaBasics(configSchema, configSchemaPath)];
 
-  for (const comp of manifest.components ?? []) {
-    if ((comp.permissions ?? []).includes("config")) {
-      throw new Error(`${manifestPath}: component '${comp.id}' must not declare 'config' in permissions`);
+  if (manifest.runtime === "process") {
+    const binaries = manifest.process?.binaries ?? {};
+    const platforms = Object.keys(binaries);
+    if (platforms.length === 0) {
+      throw new Error(`${manifestPath}: process plugin must declare at least one [process.binaries.<platform>] entry`);
     }
-    const wasmPath = path.join(pluginDir, comp.entry);
-    if (!fs.existsSync(wasmPath)) {
-      throw new Error(`${manifestPath}: missing declared WASM component at ${wasmPath}`);
+    for (const plat of platforms) {
+      const spec = binaries[plat];
+      if (!spec?.path || !spec?.sha256) {
+        throw new Error(`${manifestPath}: [process.binaries.${plat}] must specify path and sha256`);
+      }
+      const binPath = path.join(pluginDir, spec.path);
+      if (!fs.existsSync(binPath)) {
+        throw new Error(`${manifestPath}: missing declared process binary at ${binPath}`);
+      }
+      const actualSha = sha256Buffer(fs.readFileSync(binPath));
+      if (actualSha !== spec.sha256) {
+        throw new Error(`${manifestPath}: sha256 mismatch on ${spec.path} (${actualSha} !== ${spec.sha256})`);
+      }
     }
-    const wasmBytes = fs.readFileSync(wasmPath);
-    if (wasmBytes.byteLength < 8 || wasmBytes.subarray(0, 4).toString("latin1") !== "\0asm") {
-      throw new Error(`${wasmPath}: invalid WASM magic header`);
+    for (const comp of manifest.components ?? []) {
+      if ((comp.permissions ?? []).includes("config")) {
+        throw new Error(`${manifestPath}: component '${comp.id}' must not declare 'config' in permissions`);
+      }
     }
-    for (const task of comp.tasks ?? []) {
-      if (task.input_schema) {
-        const taskSchemaPath = path.join(pluginDir, task.input_schema);
-        if (!fs.existsSync(taskSchemaPath)) {
-          throw new Error(`${manifestPath}: missing task schema at ${taskSchemaPath}`);
+  } else {
+    for (const comp of manifest.components ?? []) {
+      if ((comp.permissions ?? []).includes("config")) {
+        throw new Error(`${manifestPath}: component '${comp.id}' must not declare 'config' in permissions`);
+      }
+      const wasmPath = path.join(pluginDir, comp.entry);
+      if (!fs.existsSync(wasmPath)) {
+        throw new Error(`${manifestPath}: missing declared WASM component at ${wasmPath}`);
+      }
+      const wasmBytes = fs.readFileSync(wasmPath);
+      if (wasmBytes.byteLength < 8 || wasmBytes.subarray(0, 4).toString("latin1") !== "\0asm") {
+        throw new Error(`${wasmPath}: invalid WASM magic header`);
+      }
+      for (const task of comp.tasks ?? []) {
+        if (task.input_schema) {
+          const taskSchemaPath = path.join(pluginDir, task.input_schema);
+          if (!fs.existsSync(taskSchemaPath)) {
+            throw new Error(`${manifestPath}: missing task schema at ${taskSchemaPath}`);
+          }
+          const taskSchema = JSON.parse(fs.readFileSync(taskSchemaPath, "utf8"));
+          schemaErrors.push(...validateJsonSchemaBasics(taskSchema, taskSchemaPath));
         }
-        const taskSchema = JSON.parse(fs.readFileSync(taskSchemaPath, "utf8"));
-        schemaErrors.push(...validateJsonSchemaBasics(taskSchema, taskSchemaPath));
       }
     }
   }
@@ -257,6 +284,23 @@ export function verifyDistAndIndex(
       throw new Error(
         `registry/index.json must not declare signature_url for ${manifest.id}@${manifest.version}: ${JSON.stringify(entry.signature_url)}`,
       );
+    }
+
+    if (manifest.runtime === "process") {
+      if (entry.runtime !== "process") {
+        throw new Error(`registry/index.json must set runtime="process" for ${manifest.id}`);
+      }
+      if (!entry.platforms || typeof entry.platforms !== "object" || Object.keys(entry.platforms).length === 0) {
+        throw new Error(`registry/index.json must declare platforms map for process plugin ${manifest.id}`);
+      }
+      for (const [plat, spec] of Object.entries(entry.platforms)) {
+        if (typeof spec?.package_url !== "string" || !spec.package_url.startsWith("https://")) {
+          throw new Error(`registry/index.json invalid platforms.${plat}.package_url for ${manifest.id}`);
+        }
+        if (typeof spec?.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(spec.sha256)) {
+          throw new Error(`registry/index.json invalid platforms.${plat}.sha256 for ${manifest.id}`);
+        }
+      }
     }
 
     if (crawlerBin) {

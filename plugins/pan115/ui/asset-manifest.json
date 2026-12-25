@@ -1,0 +1,95 @@
+{
+  "version": 1,
+  "files": [
+    {
+      "path": "ui/assets/_virtual_mf-localSharedImportMap___mfe_internal__cmPan115__mf_owner__1--w5B_DbZ.js",
+      "sha256": "299106428c2fbbb8dc47d9f55bd140c25aa99e34666479d3b44a2b43c13f828d",
+      "size": 1112,
+      "content_type": "application/javascript"
+    },
+    {
+      "path": "ui/assets/api-CPKxHvZ9.js",
+      "sha256": "7e8bc2649eef57732a92b4528a57c6b8b9f83f656bf1b8b0bb3ee4f5efb7217c",
+      "size": 8361,
+      "content_type": "application/javascript"
+    },
+    {
+      "path": "ui/assets/App-DiPw8uTy.js",
+      "sha256": "2baf5e369fcb88d92ce59be364d239a48c56e2907da739b1f50907c934cb657f",
+      "size": 127,
+      "content_type": "application/javascript"
+    },
+    {
+      "path": "ui/assets/Config-BURSWsrp.js",
+      "sha256": "0d64efb1aef172887296c442e9dd0cdf26a497df1cbb7a1c34c0f5ea956c6a20",
+      "size": 6497,
+      "content_type": "application/javascript"
+    },
+    {
+      "path": "ui/assets/Dashboard-CS9WMrH6.js",
+      "sha256": "c0b06700b73c9815d45c6551865b2b804eda3c7a1b1053ba515f5bc97ad87da4",
+      "size": 1266,
+      "content_type": "application/javascript"
+    },
+    {
+      "path": "ui/assets/helpers-CvKwgxJu.js",
+      "sha256": "85653c57a0d2efea95280ba370cde81664c6d7440561b69027aa7a7943f796c2",
+      "size": 72,
+      "content_type": "application/javascript"
+    },
+    {
+      "path": "ui/assets/hostInit-B_eyCiF6.js",
+      "sha256": "e54cf6a5f4c45bfab68f08f4c078fe820cd7cc2174803b7ba2a985916b65a95b",
+      "size": 5623,
+      "content_type": "application/javascript"
+    },
+    {
+      "path": "ui/assets/index-BIhD0YeR.js",
+      "sha256": "3e2bff23fe54713ca260d8ffbf4e11703384f4951e40cb649276a7353252d633",
+      "size": 583,
+      "content_type": "application/javascript"
+    },
+    {
+      "path": "ui/assets/index-SnkZNfCo.js",
+      "sha256": "d6df1f034db0c4cff7912f860caea9d77ce38f2fcc285cbb5361f6eea5bcb0a3",
+      "size": 64799,
+      "content_type": "application/javascript"
+    },
+    {
+      "path": "ui/assets/Page-MPiUOhZW.js",
+      "sha256": "3872a144418b048915f94010c781e15bcae14e54ba4af09193b598fe3436dd81",
+      "size": 14171,
+      "content_type": "application/javascript"
+    },
+    {
+      "path": "ui/assets/pendingShares-C-yCp2Qa.js",
+      "sha256": "0e4ba65bdff2ed230758802e60bcad4ce17c7a5b2407fdbd22347fc0e751e5a7",
+      "size": 1562,
+      "content_type": "application/javascript"
+    },
+    {
+      "path": "ui/assets/remoteEntry.js",
+      "sha256": "0852f94b632484a819327b1bd1f1ee705ddc8b26b631d1f27c4b77eda8d8bff5",
+      "size": 23716,
+      "content_type": "application/javascript"
+    },
+    {
+      "path": "ui/assets/style.css",
+      "sha256": "4f1cf659437777dd108578e33bd0abdcf076559d968eea4edd3ea684dd0e3fe5",
+      "size": 2533,
+      "content_type": "text/css"
+    },
+    {
+      "path": "ui/assets/virtual-entry-Wik3ErgG.js",
+      "sha256": "4688fa6aa950548fa03ac53d9370750bceb549efd07077f051d20e23ea6f5bba",
+      "size": 1284,
+      "content_type": "application/javascript"
+    },
+    {
+      "path": "ui/assets/vite-preload-helper-PPVm8Dsz.js",
+      "sha256": "0bcb72f8ec0d95f592f3a84b3554b9ef5a5325ff5416a9114d6913e03c1c9eb4",
+      "size": 1232,
+      "content_type": "application/javascript"
+    }
+  ]
+}

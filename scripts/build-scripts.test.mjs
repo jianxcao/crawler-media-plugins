@@ -14,6 +14,7 @@ import {
 import {
   buildIndexEntry,
   cleanStaleDistArtifacts,
+  updateProcessBinaryShaInToml,
 } from "./build-all.mjs";
 import { verifyDistAndIndex, verifyPluginDir } from "./verify-dist.mjs";
 
@@ -209,5 +210,59 @@ test("cleanStaleDistArtifacts removes older versions and signatures for only the
     ]);
   } finally {
     fs.rmSync(tmpDist, { recursive: true, force: true });
+  }
+});
+
+test("process plugin manifest parsing, sha256 update, verifyPluginDir and index platforms", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cm-verify-process-"));
+  try {
+    const rawToml = fs.readFileSync(path.join(REPO_ROOT, "plugins/pan115/plugin.toml"), "utf8");
+    const parsed = parsePluginManifestToml(rawToml);
+    assert.equal(parsed.runtime, "process");
+    assert.equal(parsed.id, "cm.pan115");
+
+    const binBytes = Buffer.from("fake-mach-o-binary");
+    const binSha = crypto.createHash("sha256").update(binBytes).digest("hex");
+    const patchedToml = updateProcessBinaryShaInToml(rawToml, "darwin-arm64", binSha);
+    fs.mkdirSync(path.join(tmpDir, "bin"), { recursive: true });
+    fs.mkdirSync(path.join(tmpDir, "schemas"), { recursive: true });
+    fs.mkdirSync(path.join(tmpDir, "ui/assets"), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, "plugin.toml"), patchedToml);
+    fs.writeFileSync(path.join(tmpDir, "bin/cm-pan115-darwin-arm64"), binBytes);
+    fs.copyFileSync(
+      path.join(REPO_ROOT, "plugins/pan115/schemas/config.schema.json"),
+      path.join(tmpDir, "schemas/config.schema.json"),
+    );
+    const entryJs = Buffer.from("export const remote = 'cmPan115';\n");
+    const entrySha = crypto.createHash("sha256").update(entryJs).digest("hex");
+    fs.writeFileSync(path.join(tmpDir, "ui/assets/remoteEntry.js"), entryJs);
+    fs.writeFileSync(
+      path.join(tmpDir, "ui/asset-manifest.json"),
+      JSON.stringify({
+        version: 1,
+        files: [
+          {
+            path: "ui/assets/remoteEntry.js",
+            sha256: entrySha,
+            size: entryJs.byteLength,
+            content_type: "application/javascript",
+          },
+        ],
+      }),
+    );
+
+    const verified = verifyPluginDir(tmpDir);
+    assert.equal(verified.runtime, "process");
+    const pkgSha = "a".repeat(64);
+    const indexEntry = buildIndexEntry(verified, pkgSha);
+    assert.equal(indexEntry.runtime, "process");
+    assert.equal(
+      indexEntry.platforms["darwin-arm64"].package_url,
+      indexEntry.package_url,
+    );
+    assert.equal(indexEntry.platforms["darwin-arm64"].sha256, pkgSha);
+    assert.equal("binary_sha256" in indexEntry.platforms["darwin-arm64"], false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
