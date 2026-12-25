@@ -1,6 +1,6 @@
 import "./style.css";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PluginSurfaceProps } from "@crawler-media/plugin-ui-sdk";
 import { ActionBar, Card, StatBadge, StatusPill } from "@crawler-media/plugin-ui-kit";
 
@@ -19,16 +19,24 @@ export default function SubscribeReminderPage({ host }: PluginSurfaceProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const load = useCallback(async () => {
     setError(null);
     try {
       const data = await fetchSummary(host);
-      setSummary(data);
+      if (mountedRef.current) setSummary(data);
     } catch (err) {
-      setError((err as Error).message || "读取订阅排期失败");
+      if (mountedRef.current) setError((err as Error).message || "读取订阅排期失败");
     } finally {
-      setLoading(false);
+      if (mountedRef.current) setLoading(false);
     }
   }, [host]);
 
@@ -42,12 +50,21 @@ export default function SubscribeReminderPage({ host }: PluginSurfaceProps) {
     setMessage(null);
     try {
       const data = await refreshSchedule(host, sendNotify);
+      if (!mountedRef.current) return;
       setSummary(data);
-      setMessage(sendNotify ? "排期已刷新并提交今日更新提醒" : "排期已刷新");
+      if (sendNotify) {
+        if (data.notify_result && !data.notify_result.sent) {
+          setError(data.notify_result.reason || "排期已刷新，但未发送通知");
+        } else {
+          setMessage(data.notify_result?.reason || "排期已刷新并提交今日更新提醒");
+        }
+      } else {
+        setMessage("排期已刷新");
+      }
     } catch (err) {
-      setError((err as Error).message || "刷新排期失败");
+      if (mountedRef.current) setError((err as Error).message || "刷新排期失败");
     } finally {
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   };
 

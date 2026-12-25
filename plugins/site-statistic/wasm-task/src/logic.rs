@@ -147,6 +147,13 @@ pub struct TrendPoint {
     pub download_delta: u64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct NotifyResult {
+    pub sent: bool,
+    pub mode: String,
+    pub reason: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct SummaryResponse {
     pub today: String,
@@ -166,6 +173,8 @@ pub struct SummaryResponse {
     pub sites: Vec<SiteRowSummary>,
     pub trend: Vec<TrendPoint>,
     pub last_notify: Option<LastNotifyState>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notify_result: Option<NotifyResult>,
 }
 
 pub fn days_from_civil(year: i32, month: u32, day: u32) -> i64 {
@@ -242,6 +251,9 @@ pub fn is_pb_quantized(value: f64) -> bool {
 }
 
 fn round_nearest(x: f64) -> f64 {
+    if !x.is_finite() || x.abs() >= 18_446_744_073_709_551_616.0 {
+        return x;
+    }
     if x >= 0.0 {
         let t = x as u64 as f64;
         if x - t >= 0.5 { t + 1.0 } else { t }
@@ -517,6 +529,40 @@ pub fn build_summary(
         sites: rows,
         trend,
         last_notify,
+        notify_result: None,
+    }
+}
+
+pub fn resolve_manual_notification(
+    summary: &SummaryResponse,
+    configured_notify_type: &str,
+) -> Result<(&'static str, String, Option<String>), (&'static str, String)> {
+    match configured_notify_type {
+        "all" => build_notification_body(summary, "all")
+            .map(|body| ("all", body, None))
+            .ok_or_else(|| ("all", "暂无可推送的站点统计数据".to_string())),
+        "inc" => build_notification_body(summary, "inc")
+            .map(|body| ("inc", body, None))
+            .ok_or_else(|| {
+                (
+                    "inc",
+                    "今日尚无跨日增量可推送（需至少两天快照，或在设置中改选「总数据」）"
+                        .to_string(),
+                )
+            }),
+        _ => {
+            if let Some(body) = build_notification_body(summary, "inc") {
+                Ok(("inc", body, None))
+            } else if let Some(body) = build_notification_body(summary, "all") {
+                Ok((
+                    "all",
+                    body,
+                    Some("今日尚无跨日增量，已推送全量统计通知".to_string()),
+                ))
+            } else {
+                Err(("all", "暂无可推送的站点统计数据".to_string()))
+            }
+        }
     }
 }
 
@@ -723,5 +769,53 @@ mod tests {
             sha256_hex(b"abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+
+    #[test]
+    fn resolve_manual_notification_handles_day_one_and_explicit_modes() {
+        let mut history = BTreeMap::new();
+        let mut d1 = BTreeMap::new();
+        d1.insert(
+            "a".into(),
+            SiteDailySnapshot {
+                site_id: "a".into(),
+                name: "测试站".into(),
+                updated_day: "2026-12-25".into(),
+                uploaded: Some(1024 * 1024),
+                downloaded: Some(512 * 1024),
+                ..Default::default()
+            },
+        );
+        history.insert("2026-12-25".into(), d1);
+        let cfg = PluginConfig::default();
+        let active = vec![("a".into(), "测试站".into())];
+        let day1 = build_summary("2026-12-25", &cfg, &active, &history, None);
+
+        // Default ("") falls back to "all" on Day 1 with an informative note.
+        let (mode, body, note) = resolve_manual_notification(&day1, "").unwrap();
+        assert_eq!(mode, "all");
+        assert!(body.contains("测试站"));
+        assert!(note.is_some());
+
+        // Explicit "inc" returns honest error on Day 1.
+        let (err_mode, err_msg) = resolve_manual_notification(&day1, "inc").unwrap_err();
+        assert_eq!(err_mode, "inc");
+        assert!(err_msg.contains("增量"));
+
+        // Explicit "all" returns "all" with no fallback note.
+        let (all_mode, _, all_note) = resolve_manual_notification(&day1, "all").unwrap();
+        assert_eq!(all_mode, "all");
+        assert!(all_note.is_none());
+
+        // Empty summary fails even under default mode.
+        let empty = build_summary("2026-12-25", &cfg, &[], &BTreeMap::new(), None);
+        assert!(resolve_manual_notification(&empty, "").is_err());
+
+        // round_nearest guards non-finite and oversized floats without trapping.
+        assert!(round_nearest(f64::NAN).is_nan());
+        assert_eq!(round_nearest(f64::INFINITY), f64::INFINITY);
+        assert_eq!(round_nearest(1e30), 1e30);
+        assert_eq!(round_nearest(1.6), 2.0);
+        assert_eq!(round_nearest(-1.6), -2.0);
     }
 }

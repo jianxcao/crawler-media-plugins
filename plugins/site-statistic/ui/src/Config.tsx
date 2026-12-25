@@ -4,21 +4,73 @@ import { useEffect, useState } from "react";
 import type { OptionView, PluginSurfaceProps } from "@crawler-media/plugin-ui-sdk";
 import { ActionBar, Card, StatusPill } from "@crawler-media/plugin-ui-kit";
 
+function normalizeIds(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    const trimmed = String(item ?? "").trim();
+    if (trimmed && !seen.has(trimmed)) {
+      seen.add(trimmed);
+      out.push(trimmed);
+    }
+  }
+  return out;
+}
+
+function normalizeDashboardType(raw: unknown): "today" | "total" | "all" {
+  return raw === "total" || raw === "all" ? raw : "today";
+}
+
+function normalizeNotifyType(raw: unknown): "" | "inc" | "all" {
+  return raw === "inc" || raw === "all" ? raw : "";
+}
+
 export default function SiteStatisticConfig({ host, config }: PluginSurfaceProps) {
   const [sites, setSites] = useState<OptionView[]>([]);
+  const [dashboardType, setDashboardType] = useState<"today" | "total" | "all">(() =>
+    normalizeDashboardType(config?.values?.dashboard_type),
+  );
+  const [notifyType, setNotifyType] = useState<"" | "inc" | "all">(() =>
+    normalizeNotifyType(config?.values?.notify_type),
+  );
+  const [tzOffset, setTzOffset] = useState<number>(() =>
+    Number.isFinite(Number(config?.values?.timezone_offset_minutes))
+      ? Number(config?.values?.timezone_offset_minutes)
+      : 480,
+  );
+  const [retainDays, setRetainDays] = useState<number>(() =>
+    Number.isFinite(Number(config?.values?.retain_days))
+      ? Number(config?.values?.retain_days)
+      : 30,
+  );
+  const [selectedSites, setSelectedSites] = useState<string[]>(() =>
+    normalizeIds(config?.values?.site_ids),
+  );
   const [saving, setSaving] = useState(false);
   const [status, setStatus] = useState<{ tone: "ok" | "danger"; text: string } | null>(null);
 
-  const values = (config?.values ?? {}) as Record<string, unknown>;
-  const editable = Boolean(config?.editable);
-
-  const dashboardType = String(values.dashboard_type ?? "today");
-  const notifyType = String(values.notify_type ?? "");
-  const tzOffset = Number(values.timezone_offset_minutes ?? 480);
-  const retainDays = Number(values.retain_days ?? 30);
-  const selectedSites = Array.isArray(values.site_ids)
-    ? values.site_ids.map((v) => String(v))
-    : [];
+  useEffect(() => {
+    setDashboardType(normalizeDashboardType(config?.values?.dashboard_type));
+    setNotifyType(normalizeNotifyType(config?.values?.notify_type));
+    setTzOffset(
+      Number.isFinite(Number(config?.values?.timezone_offset_minutes))
+        ? Number(config?.values?.timezone_offset_minutes)
+        : 480,
+    );
+    setRetainDays(
+      Number.isFinite(Number(config?.values?.retain_days))
+        ? Number(config?.values?.retain_days)
+        : 30,
+    );
+    setSelectedSites(normalizeIds(config?.values?.site_ids));
+  }, [
+    config?.values?.dashboard_type,
+    config?.values?.notify_type,
+    config?.values?.timezone_offset_minutes,
+    config?.values?.retain_days,
+    config?.values?.site_ids,
+  ]);
 
   useEffect(() => {
     let cancelled = false;
@@ -35,25 +87,55 @@ export default function SiteStatisticConfig({ host, config }: PluginSurfaceProps
     };
   }, [host]);
 
-  const update = (patch: Record<string, unknown>) => {
-    if (!config) return;
+  const editable = config?.editable !== false;
+
+  const buildPayload = (
+    nextDash = dashboardType,
+    nextNotify = notifyType,
+    nextTz = tzOffset,
+    nextRetain = retainDays,
+    nextSites = selectedSites,
+  ): Record<string, unknown> => ({
+    dashboard_type: nextDash,
+    notify_type: nextNotify,
+    timezone_offset_minutes: Math.trunc(nextTz),
+    retain_days: Math.trunc(nextRetain),
+    site_ids: nextSites,
+  });
+
+  const emitDraft = (
+    nextDash = dashboardType,
+    nextNotify = notifyType,
+    nextTz = tzOffset,
+    nextRetain = retainDays,
+    nextSites = selectedSites,
+  ) => {
     setStatus(null);
-    config.onDraftChange({ ...values, ...patch });
+    config?.onDraftChange(buildPayload(nextDash, nextNotify, nextTz, nextRetain, nextSites));
   };
 
   const toggleSite = (siteId: string) => {
     const next = selectedSites.includes(siteId)
       ? selectedSites.filter((id) => id !== siteId)
       : [...selectedSites, siteId];
-    update({ site_ids: next });
+    setSelectedSites(next);
+    emitDraft(dashboardType, notifyType, tzOffset, retainDays, next);
   };
 
   const handleSave = async () => {
     if (!config) return;
-    setSaving(true);
     setStatus(null);
+    if (!Number.isInteger(tzOffset) || tzOffset < -720 || tzOffset > 840) {
+      setStatus({ tone: "danger", text: "时区偏移必须为 -720 至 840 之间的整数分钟" });
+      return;
+    }
+    if (!Number.isInteger(retainDays) || retainDays < 7 || retainDays > 90) {
+      setStatus({ tone: "danger", text: "历史快照保留天数必须为 7 至 90 之间的整数" });
+      return;
+    }
+    setSaving(true);
     try {
-      await config.save(values);
+      await config.save(buildPayload());
       setStatus({ tone: "ok", text: "设置已保存" });
     } catch (err) {
       setStatus({ tone: "danger", text: (err as Error).message || "保存失败" });
@@ -88,8 +170,12 @@ export default function SiteStatisticConfig({ host, config }: PluginSurfaceProps
             <span>仪表盘显示模式</span>
             <select
               value={dashboardType}
-              disabled={!editable}
-              onChange={(e) => update({ dashboard_type: e.target.value })}
+              disabled={!editable || saving}
+              onChange={(e) => {
+                const v = normalizeDashboardType(e.target.value);
+                setDashboardType(v);
+                emitDraft(v, notifyType, tzOffset, retainDays, selectedSites);
+              }}
             >
               <option value="today">今日增量数据</option>
               <option value="total">汇总数据</option>
@@ -100,8 +186,12 @@ export default function SiteStatisticConfig({ host, config }: PluginSurfaceProps
             <span>数据刷新时发送通知</span>
             <select
               value={notifyType}
-              disabled={!editable}
-              onChange={(e) => update({ notify_type: e.target.value })}
+              disabled={!editable || saving}
+              onChange={(e) => {
+                const v = normalizeNotifyType(e.target.value);
+                setNotifyType(v);
+                emitDraft(dashboardType, v, tzOffset, retainDays, selectedSites);
+              }}
             >
               <option value="">不发送</option>
               <option value="inc">今日增量数据</option>
@@ -115,9 +205,15 @@ export default function SiteStatisticConfig({ host, config }: PluginSurfaceProps
               min={-720}
               max={840}
               step={30}
-              value={Number.isFinite(tzOffset) ? tzOffset : 480}
-              disabled={!editable}
-              onChange={(e) => update({ timezone_offset_minutes: Number(e.target.value) })}
+              value={Number.isFinite(tzOffset) ? tzOffset : ""}
+              disabled={!editable || saving}
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                setTzOffset(v);
+                if (Number.isFinite(v)) {
+                  emitDraft(dashboardType, notifyType, v, retainDays, selectedSites);
+                }
+              }}
             />
           </label>
           <label style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 13 }}>
@@ -126,9 +222,15 @@ export default function SiteStatisticConfig({ host, config }: PluginSurfaceProps
               type="number"
               min={7}
               max={90}
-              value={Number.isFinite(retainDays) ? retainDays : 30}
-              disabled={!editable}
-              onChange={(e) => update({ retain_days: Number(e.target.value) })}
+              value={Number.isFinite(retainDays) ? retainDays : ""}
+              disabled={!editable || saving}
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                setRetainDays(v);
+                if (Number.isFinite(v)) {
+                  emitDraft(dashboardType, notifyType, tzOffset, v, selectedSites);
+                }
+              }}
             />
           </label>
         </div>
@@ -147,7 +249,7 @@ export default function SiteStatisticConfig({ host, config }: PluginSurfaceProps
                   <input
                     type="checkbox"
                     checked={selectedSites.includes(site.id)}
-                    disabled={!editable}
+                    disabled={!editable || saving}
                     onChange={() => toggleSite(site.id)}
                   />
                   <span>{site.name}</span>

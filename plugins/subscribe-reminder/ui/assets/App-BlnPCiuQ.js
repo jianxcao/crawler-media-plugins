@@ -1,1 +1,0 @@
-import{_ as e}from"./_virtual_mf___mfe_internal__cmSubscribeReminder__mf_owner__268006835845501__loadShare___mf_0_crawler_mf_2_media_mf_1_plugin_mf_2_ui_mf_2_kit__loadShare__-C1qxqC-V.js";import i from"./Page-CWGM5GbU.js";import"./shared-BxrSq6IQ.js";function p(r){return e(i,{...r})}export{p as default};

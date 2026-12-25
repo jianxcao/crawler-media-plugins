@@ -91,9 +91,9 @@ mod guest {
     use serde::Deserialize;
 
     use crate::logic::{
-        EpRow, KV_REMINDER_STATE, KV_SCHEDULE_CACHE, ReminderState, ScheduleCache, SubRow,
-        build_movie_notification_batches, build_summary_response, build_tv_notification_batches,
-        collect_schedule, local_date_and_hour, parse_config,
+        EpRow, KV_REMINDER_STATE, KV_SCHEDULE_CACHE, NotifyResult, ReminderState, ScheduleCache,
+        SubRow, build_movie_notification_batches, build_summary_response,
+        build_tv_notification_batches, collect_schedule, local_date_and_hour, parse_config,
     };
 
     #[allow(dead_code)]
@@ -141,6 +141,14 @@ mod guest {
         let entry = kv::get(key).ok().flatten()?;
         let val = serde_json::from_slice(&entry.value).ok()?;
         Some((val, entry.etag))
+    }
+
+    fn kv_put_with_retry(key: &str, bytes: &[u8], if_match: Option<&str>) {
+        if let Err(err) = kv::put(key, bytes, if_match)
+            && matches!(err.code, ErrorCode::Conflict)
+        {
+            let _ = kv::put(key, bytes, None);
+        }
     }
 
     fn list_all_subscribes() -> Result<Vec<SubRow>, ApiError> {
@@ -255,40 +263,60 @@ mod guest {
                     let cache = collect_schedule(&today, now_ms, &cfg, &subs, &episodes_map, &releases_map, error_count);
                     let cache_etag = kv_get_json::<ScheduleCache>(KV_SCHEDULE_CACHE).map(|(_, e)| e);
                     if let Ok(bytes) = serde_json::to_vec(&cache) {
-                        let _ = kv::put(KV_SCHEDULE_CACHE, &bytes, cache_etag.as_deref());
+                        kv_put_with_retry(KV_SCHEDULE_CACHE, &bytes, cache_etag.as_deref());
                     }
 
                     let state_pair: Option<(ReminderState, String)> = kv_get_json(KV_REMINDER_STATE);
                     let mut last_notified_date = state_pair.as_ref().and_then(|(s, _)| s.last_notified_date.clone());
                     let mut last_notify_count = state_pair.as_ref().map_or(0, |(s, _)| s.last_notify_count);
+                    let mut notify_result = None;
                     if payload.send_notify {
-                        let mut sent = 0usize;
-                        for (kind, batches) in [
-                            ("tv", build_tv_notification_batches(&cache.today_tv)),
-                            ("movie", build_movie_notification_batches(&cache.today_movie)),
-                        ] {
-                            for (idx, (title, body)) in batches.into_iter().enumerate() {
-                                let req = CommandRequest {
-                                    action: Command::NotifySend((
-                                        Message {
-                                            title,
-                                            body,
-                                            level: "info".to_string(),
-                                            link: Some("/plugin-apps/cm.subscribe-reminder".to_string()),
-                                        },
-                                        Vec::new(),
-                                    )),
-                                    idempotency_key: format!("sr-manual:{today}:{kind}:{idx}:{now_ms}"),
-                                    expected_revision: None,
-                                };
-                                if commands::submit(&req).is_ok() {
-                                    sent += 1;
+                        if cache.today_tv.is_empty() && cache.today_movie.is_empty() {
+                            notify_result = Some(NotifyResult {
+                                sent: false,
+                                batch_count: 0,
+                                reason: Some("今日暂无已订阅的电视剧或电影更新，未发送通知".to_string()),
+                            });
+                        } else {
+                            let mut sent = 0usize;
+                            let mut last_err: Option<String> = None;
+                            for (kind, batches) in [
+                                ("tv", build_tv_notification_batches(&cache.today_tv)),
+                                ("movie", build_movie_notification_batches(&cache.today_movie)),
+                            ] {
+                                for (idx, (title, body)) in batches.into_iter().enumerate() {
+                                    let req = CommandRequest {
+                                        action: Command::NotifySend((
+                                            Message {
+                                                title,
+                                                body,
+                                                level: "info".to_string(),
+                                                link: Some("/plugin-apps/cm.subscribe-reminder".to_string()),
+                                            },
+                                            Vec::new(),
+                                        )),
+                                        idempotency_key: format!("sr-manual:{today}:{kind}:{idx}:{now_ms}"),
+                                        expected_revision: None,
+                                    };
+                                    match commands::submit(&req) {
+                                        Ok(_) => sent += 1,
+                                        Err(err) => {
+                                            if last_err.is_none() {
+                                                last_err = Some(err.message);
+                                            }
+                                        }
+                                    }
                                 }
                             }
-                        }
-                        if sent > 0 {
-                            last_notified_date = Some(today.clone());
-                            last_notify_count = cache.today_tv.len() + cache.today_movie.len();
+                            if sent > 0 {
+                                last_notified_date = Some(today.clone());
+                                last_notify_count = cache.today_tv.len() + cache.today_movie.len();
+                            }
+                            notify_result = Some(NotifyResult {
+                                sent: sent > 0,
+                                batch_count: sent,
+                                reason: last_err.map(|e| format!("通知提交失败：{e}")),
+                            });
                         }
                     }
                     let new_state = ReminderState {
@@ -298,9 +326,10 @@ mod guest {
                         last_error_count: error_count,
                     };
                     if let Ok(bytes) = serde_json::to_vec(&new_state) {
-                        let _ = kv::put(KV_REMINDER_STATE, &bytes, state_pair.as_ref().map(|(_, e)| e.as_str()));
+                        kv_put_with_retry(KV_REMINDER_STATE, &bytes, state_pair.as_ref().map(|(_, e)| e.as_str()));
                     }
-                    let resp = build_summary_response(&today, &cfg, Some(&cache), Some(&new_state));
+                    let mut resp = build_summary_response(&today, &cfg, Some(&cache), Some(&new_state));
+                    resp.notify_result = notify_result;
                     Ok(json_response(200, &resp))
                 }
                 _ => Err(ApiError {

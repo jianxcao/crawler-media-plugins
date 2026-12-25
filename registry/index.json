@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-25T02:36:05.179Z",
+  "generated_at": "2026-12-25T03:09:12.932Z",
   "repository": {
     "id": "official",
     "name": "crawler-media Official Plugins"
@@ -67,7 +67,7 @@
       ],
       "license": "MIT",
       "package_url": "https://raw.githubusercontent.com/jianxcao/crawler-media-plugins/main/dist/cm.site-statistic-1.0.0.cmplugin",
-      "sha256": "5836c99daa68151684e7e8ab82f2fc0e4d6ed4129e3de5d2992bf06f1e113202",
+      "sha256": "ebbea62615763b1035f6f44944c1c2266995f5b855735cb92ae7b0afe735ef80",
       "capabilities": [
         "kv",
         "read:sites",
@@ -87,7 +87,7 @@
       ],
       "license": "MIT",
       "package_url": "https://raw.githubusercontent.com/jianxcao/crawler-media-plugins/main/dist/cm.subscribe-reminder-1.0.0.cmplugin",
-      "sha256": "19a763460548ee3428462578fea78e25c7a2ac7cf3a41759103a26348d488ce6",
+      "sha256": "3b414026d0c8e0d3db54393e0b966d7b42432c2a9db72000a1c6397a7c042be2",
       "capabilities": [
         "kv",
         "read:subscribes",

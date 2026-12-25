@@ -108,6 +108,36 @@ importers:
         specifier: 19.3.0
         version: 19.3.0(react@19.3.0)
 
+  plugins/site-statistic/ui:
+    dependencies:
+      '@crawler-media/plugin-ui-kit':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-ui-kit
+      '@crawler-media/plugin-ui-sdk':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-ui-sdk
+      react:
+        specifier: 19.3.0
+        version: 19.3.0
+      react-dom:
+        specifier: 19.3.0
+        version: 19.3.0(react@19.3.0)
+
+  plugins/subscribe-reminder/ui:
+    dependencies:
+      '@crawler-media/plugin-ui-kit':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-ui-kit
+      '@crawler-media/plugin-ui-sdk':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-ui-sdk
+      react:
+        specifier: 19.3.0
+        version: 19.3.0
+      react-dom:
+        specifier: 19.3.0
+        version: 19.3.0(react@19.3.0)
+
 packages:
 
   '@babel/code-frame@7.29.7':

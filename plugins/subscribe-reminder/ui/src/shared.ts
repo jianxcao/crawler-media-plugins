@@ -31,6 +31,12 @@ export interface UpcomingItem {
   detail: string;
 }
 
+export interface NotifyResult {
+  sent: boolean;
+  batch_count: number;
+  reason: string | null;
+}
+
 export interface ReminderSummary {
   today: string;
   updated_at_ms: number;
@@ -44,6 +50,7 @@ export interface ReminderSummary {
   last_notify_count: number;
   last_run_ms: number;
   error_count: number;
+  notify_result?: NotifyResult | null;
 }
 
 export function formatTitle(title: string, year: number | null): string {

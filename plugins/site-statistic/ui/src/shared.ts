@@ -36,6 +36,12 @@ export interface TrendPoint {
   download_delta: number;
 }
 
+export interface NotifyResult {
+  sent: boolean;
+  mode: string;
+  reason: string | null;
+}
+
 export interface SummaryResponse {
   today: string;
   data_date_label: string;
@@ -54,6 +60,7 @@ export interface SummaryResponse {
   sites: SiteRowSummary[];
   trend: TrendPoint[];
   last_notify: { date: string; notify_type: string; fingerprint: string; sent_at_ms: number } | null;
+  notify_result?: NotifyResult | null;
 }
 
 export const CHART_COLORS = [

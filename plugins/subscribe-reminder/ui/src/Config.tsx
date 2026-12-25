@@ -1,44 +1,131 @@
 import "./style.css";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { PluginSurfaceProps } from "@crawler-media/plugin-ui-sdk";
 import { ActionBar, Card, StatusPill } from "@crawler-media/plugin-ui-kit";
 
+function normalizeSubtypes(raw: unknown): Array<"tv" | "movie"> {
+  if (!Array.isArray(raw)) return ["tv", "movie"];
+  const out: Array<"tv" | "movie"> = [];
+  for (const item of raw) {
+    if ((item === "tv" || item === "movie") && !out.includes(item)) {
+      out.push(item);
+    }
+  }
+  return out.length > 0 ? out : ["tv", "movie"];
+}
+
 export default function SubscribeReminderConfig({ config }: PluginSurfaceProps) {
+  const [notifyHour, setNotifyHour] = useState<number>(() =>
+    Number.isFinite(Number(config?.values?.notify_hour)) ? Number(config?.values?.notify_hour) : 9,
+  );
+  const [tzOffset, setTzOffset] = useState<number>(() =>
+    Number.isFinite(Number(config?.values?.timezone_offset_minutes))
+      ? Number(config?.values?.timezone_offset_minutes)
+      : 480,
+  );
+  const [upcomingDays, setUpcomingDays] = useState<number>(() =>
+    Number.isFinite(Number(config?.values?.upcoming_days))
+      ? Number(config?.values?.upcoming_days)
+      : 7,
+  );
+  const [includePaused, setIncludePaused] = useState<boolean>(() =>
+    Boolean(config?.values?.include_paused ?? false),
+  );
+  const [notifyEnabled, setNotifyEnabled] = useState<boolean>(
+    () => config?.values?.notify_enabled !== false,
+  );
+  const [subtypes, setSubtypes] = useState<Array<"tv" | "movie">>(() =>
+    normalizeSubtypes(config?.values?.subtypes),
+  );
   const [saving, setSaving] = useState(false);
   const [status, setStatus] = useState<{ tone: "ok" | "danger"; text: string } | null>(null);
 
-  const values = (config?.values ?? {}) as Record<string, unknown>;
-  const editable = Boolean(config?.editable);
+  useEffect(() => {
+    setNotifyHour(
+      Number.isFinite(Number(config?.values?.notify_hour)) ? Number(config?.values?.notify_hour) : 9,
+    );
+    setTzOffset(
+      Number.isFinite(Number(config?.values?.timezone_offset_minutes))
+        ? Number(config?.values?.timezone_offset_minutes)
+        : 480,
+    );
+    setUpcomingDays(
+      Number.isFinite(Number(config?.values?.upcoming_days))
+        ? Number(config?.values?.upcoming_days)
+        : 7,
+    );
+    setIncludePaused(Boolean(config?.values?.include_paused ?? false));
+    setNotifyEnabled(config?.values?.notify_enabled !== false);
+    setSubtypes(normalizeSubtypes(config?.values?.subtypes));
+  }, [
+    config?.values?.notify_hour,
+    config?.values?.timezone_offset_minutes,
+    config?.values?.upcoming_days,
+    config?.values?.include_paused,
+    config?.values?.notify_enabled,
+    config?.values?.subtypes,
+  ]);
 
-  const notifyHour = Number(values.notify_hour ?? 9);
-  const tzOffset = Number(values.timezone_offset_minutes ?? 480);
-  const upcomingDays = Number(values.upcoming_days ?? 7);
-  const includePaused = Boolean(values.include_paused ?? false);
-  const notifyEnabled = values.notify_enabled !== false;
-  const subtypes = Array.isArray(values.subtypes)
-    ? values.subtypes.map((v) => String(v))
-    : ["tv", "movie"];
+  const editable = config?.editable !== false;
 
-  const update = (patch: Record<string, unknown>) => {
-    if (!config) return;
+  const buildPayload = (
+    nextHour = notifyHour,
+    nextTz = tzOffset,
+    nextDays = upcomingDays,
+    nextSubtypes = subtypes,
+    nextPaused = includePaused,
+    nextEnabled = notifyEnabled,
+  ): Record<string, unknown> => ({
+    notify_hour: Math.trunc(nextHour),
+    timezone_offset_minutes: Math.trunc(nextTz),
+    upcoming_days: Math.trunc(nextDays),
+    subtypes: nextSubtypes,
+    include_paused: nextPaused,
+    notify_enabled: nextEnabled,
+  });
+
+  const emitDraft = (
+    nextHour = notifyHour,
+    nextTz = tzOffset,
+    nextDays = upcomingDays,
+    nextSubtypes = subtypes,
+    nextPaused = includePaused,
+    nextEnabled = notifyEnabled,
+  ) => {
     setStatus(null);
-    config.onDraftChange({ ...values, ...patch });
+    config?.onDraftChange(
+      buildPayload(nextHour, nextTz, nextDays, nextSubtypes, nextPaused, nextEnabled),
+    );
   };
 
   const toggleSubtype = (kind: "tv" | "movie") => {
     const next = subtypes.includes(kind)
       ? subtypes.filter((s) => s !== kind)
       : [...subtypes, kind];
-    update({ subtypes: next.length > 0 ? next : [kind] });
+    const safe: Array<"tv" | "movie"> = next.length > 0 ? next : [kind];
+    setSubtypes(safe);
+    emitDraft(notifyHour, tzOffset, upcomingDays, safe, includePaused, notifyEnabled);
   };
 
   const handleSave = async () => {
     if (!config) return;
-    setSaving(true);
     setStatus(null);
+    if (!Number.isInteger(notifyHour) || notifyHour < 0 || notifyHour > 23) {
+      setStatus({ tone: "danger", text: "每日推送小时必须为 0 至 23 之间的整数" });
+      return;
+    }
+    if (!Number.isInteger(tzOffset) || tzOffset < -720 || tzOffset > 840) {
+      setStatus({ tone: "danger", text: "时区偏移必须为 -720 至 840 之间的整数分钟" });
+      return;
+    }
+    if (!Number.isInteger(upcomingDays) || upcomingDays < 1 || upcomingDays > 14) {
+      setStatus({ tone: "danger", text: "未来排期天数必须为 1 至 14 之间的整数" });
+      return;
+    }
+    setSaving(true);
     try {
-      await config.save(values);
+      await config.save(buildPayload());
       setStatus({ tone: "ok", text: "设置已保存" });
     } catch (err) {
       setStatus({ tone: "danger", text: (err as Error).message || "保存失败" });
@@ -73,8 +160,12 @@ export default function SubscribeReminderConfig({ config }: PluginSurfaceProps) 
             <span>每日推送小时</span>
             <select
               value={Number.isFinite(notifyHour) ? notifyHour : 9}
-              disabled={!editable}
-              onChange={(e) => update({ notify_hour: Number(e.target.value) })}
+              disabled={!editable || saving}
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                setNotifyHour(v);
+                emitDraft(v, tzOffset, upcomingDays, subtypes, includePaused, notifyEnabled);
+              }}
             >
               {Array.from({ length: 24 }, (_, h) => (
                 <option key={h} value={h}>
@@ -90,9 +181,15 @@ export default function SubscribeReminderConfig({ config }: PluginSurfaceProps) 
               min={-720}
               max={840}
               step={30}
-              value={Number.isFinite(tzOffset) ? tzOffset : 480}
-              disabled={!editable}
-              onChange={(e) => update({ timezone_offset_minutes: Number(e.target.value) })}
+              value={Number.isFinite(tzOffset) ? tzOffset : ""}
+              disabled={!editable || saving}
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                setTzOffset(v);
+                if (Number.isFinite(v)) {
+                  emitDraft(notifyHour, v, upcomingDays, subtypes, includePaused, notifyEnabled);
+                }
+              }}
             />
           </label>
           <label style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 13 }}>
@@ -101,9 +198,15 @@ export default function SubscribeReminderConfig({ config }: PluginSurfaceProps) 
               type="number"
               min={1}
               max={14}
-              value={Number.isFinite(upcomingDays) ? upcomingDays : 7}
-              disabled={!editable}
-              onChange={(e) => update({ upcoming_days: Number(e.target.value) })}
+              value={Number.isFinite(upcomingDays) ? upcomingDays : ""}
+              disabled={!editable || saving}
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                setUpcomingDays(v);
+                if (Number.isFinite(v)) {
+                  emitDraft(notifyHour, tzOffset, v, subtypes, includePaused, notifyEnabled);
+                }
+              }}
             />
           </label>
         </div>
@@ -113,7 +216,7 @@ export default function SubscribeReminderConfig({ config }: PluginSurfaceProps) 
             <input
               type="checkbox"
               checked={subtypes.includes("tv")}
-              disabled={!editable}
+              disabled={!editable || saving}
               onChange={() => toggleSubtype("tv")}
             />
             <span>提醒电视剧更新</span>
@@ -122,7 +225,7 @@ export default function SubscribeReminderConfig({ config }: PluginSurfaceProps) 
             <input
               type="checkbox"
               checked={subtypes.includes("movie")}
-              disabled={!editable}
+              disabled={!editable || saving}
               onChange={() => toggleSubtype("movie")}
             />
             <span>提醒电影上映</span>
@@ -131,8 +234,12 @@ export default function SubscribeReminderConfig({ config }: PluginSurfaceProps) 
             <input
               type="checkbox"
               checked={notifyEnabled}
-              disabled={!editable}
-              onChange={(e) => update({ notify_enabled: e.target.checked })}
+              disabled={!editable || saving}
+              onChange={(e) => {
+                const v = e.target.checked;
+                setNotifyEnabled(v);
+                emitDraft(notifyHour, tzOffset, upcomingDays, subtypes, includePaused, v);
+              }}
             />
             <span>启用每日自动推送通知</span>
           </label>
@@ -140,8 +247,12 @@ export default function SubscribeReminderConfig({ config }: PluginSurfaceProps) 
             <input
               type="checkbox"
               checked={includePaused}
-              disabled={!editable}
-              onChange={(e) => update({ include_paused: e.target.checked })}
+              disabled={!editable || saving}
+              onChange={(e) => {
+                const v = e.target.checked;
+                setIncludePaused(v);
+                emitDraft(notifyHour, tzOffset, upcomingDays, subtypes, v, notifyEnabled);
+              }}
             />
             <span>包含已暂停订阅</span>
           </label>

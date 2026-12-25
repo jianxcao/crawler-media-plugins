@@ -91,8 +91,8 @@ mod guest {
     use serde::Deserialize;
 
     use crate::logic::{
-        KV_DATES_INDEX, KV_LAST_NOTIFY, LastNotifyState, SiteDailySnapshot,
-        build_notification_body, build_summary, date_from_epoch_ms, parse_config, prune_dates,
+        KV_DATES_INDEX, KV_LAST_NOTIFY, LastNotifyState, NotifyResult, SiteDailySnapshot,
+        build_summary, date_from_epoch_ms, parse_config, prune_dates, resolve_manual_notification,
         sha256_hex, snap_key,
     };
 
@@ -143,6 +143,14 @@ mod guest {
         let entry = kv::get(key).ok().flatten()?;
         let val = serde_json::from_slice(&entry.value).ok()?;
         Some((val, entry.etag))
+    }
+
+    fn kv_put_with_retry(key: &str, bytes: &[u8], if_match: Option<&str>) {
+        if let Err(err) = kv::put(key, bytes, if_match)
+            && matches!(err.code, ErrorCode::Conflict)
+        {
+            let _ = kv::put(key, bytes, None);
+        }
     }
 
     fn list_enabled_sites() -> Result<Vec<(String, String, String)>, ApiError> {
@@ -279,7 +287,7 @@ mod guest {
                     }
                     if !targets.is_empty() {
                         if let Ok(bytes) = serde_json::to_vec(&today_map) {
-                            let _ = kv::put(&snap_key(&today), &bytes, today_etag.as_deref());
+                            kv_put_with_retry(&snap_key(&today), &bytes, today_etag.as_deref());
                         }
                         let (mut dates, dates_etag): (Vec<String>, Option<String>) =
                             kv_get_json(KV_DATES_INDEX)
@@ -291,38 +299,65 @@ mod guest {
                             let _ = kv::delete(&snap_key(old), None);
                         }
                         if let Ok(bytes) = serde_json::to_vec(&kept) {
-                            let _ = kv::put(KV_DATES_INDEX, &bytes, dates_etag.as_deref());
+                            kv_put_with_retry(KV_DATES_INDEX, &bytes, dates_etag.as_deref());
                         }
                     }
-                    let summary = load_summary(&today, &cfg, &all_sites);
+                    let mut summary = load_summary(&today, &cfg, &all_sites);
                     if payload.send_notify {
-                        let mode = if cfg.notify_type.is_empty() { "inc" } else { cfg.notify_type.as_str() };
-                        if let Some(body) = build_notification_body(&summary, mode) {
-                            let fp = sha256_hex(body.as_bytes());
-                            let req = CommandRequest {
-                                action: Command::NotifySend((
-                                    Message {
-                                        title: "站点数据统计".to_string(),
-                                        body,
-                                        level: "info".to_string(),
-                                        link: Some("/plugin-apps/cm.site-statistic".to_string()),
-                                    },
-                                    Vec::new(),
-                                )),
-                                idempotency_key: format!("site-stat-manual:{now_ms}:{}", &fp[..12]),
-                                expected_revision: None,
-                            };
-                            if commands::submit(&req).is_ok() {
-                                let last_etag = kv_get_json::<LastNotifyState>(KV_LAST_NOTIFY).map(|(_, e)| e);
-                                let state = LastNotifyState {
-                                    date: today,
-                                    notify_type: mode.to_string(),
-                                    fingerprint: fp,
-                                    sent_at_ms: now_ms,
+                        match resolve_manual_notification(&summary, &cfg.notify_type) {
+                            Ok((mode, body, note)) => {
+                                let fp = sha256_hex(body.as_bytes());
+                                let req = CommandRequest {
+                                    action: Command::NotifySend((
+                                        Message {
+                                            title: "站点数据统计".to_string(),
+                                            body,
+                                            level: "info".to_string(),
+                                            link: Some("/plugin-apps/cm.site-statistic".to_string()),
+                                        },
+                                        Vec::new(),
+                                    )),
+                                    idempotency_key: format!("site-stat-manual:{now_ms}:{}", &fp[..12]),
+                                    expected_revision: None,
                                 };
-                                if let Ok(bytes) = serde_json::to_vec(&state) {
-                                    let _ = kv::put(KV_LAST_NOTIFY, &bytes, last_etag.as_deref());
+                                match commands::submit(&req) {
+                                    Ok(_) => {
+                                        let last_etag = kv_get_json::<LastNotifyState>(KV_LAST_NOTIFY)
+                                            .map(|(_, e)| e);
+                                        let state = LastNotifyState {
+                                            date: today,
+                                            notify_type: mode.to_string(),
+                                            fingerprint: fp,
+                                            sent_at_ms: now_ms,
+                                        };
+                                        if let Ok(bytes) = serde_json::to_vec(&state) {
+                                            kv_put_with_retry(
+                                                KV_LAST_NOTIFY,
+                                                &bytes,
+                                                last_etag.as_deref(),
+                                            );
+                                        }
+                                        summary.notify_result = Some(NotifyResult {
+                                            sent: true,
+                                            mode: mode.to_string(),
+                                            reason: note,
+                                        });
+                                    }
+                                    Err(err) => {
+                                        summary.notify_result = Some(NotifyResult {
+                                            sent: false,
+                                            mode: mode.to_string(),
+                                            reason: Some(format!("通知提交失败：{}", err.message)),
+                                        });
+                                    }
                                 }
+                            }
+                            Err((mode, reason)) => {
+                                summary.notify_result = Some(NotifyResult {
+                                    sent: false,
+                                    mode: mode.to_string(),
+                                    reason: Some(reason),
+                                });
                             }
                         }
                     }

@@ -136,6 +136,13 @@ pub struct ScheduleCache {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct NotifyResult {
+    pub sent: bool,
+    pub batch_count: usize,
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct SummaryResponse {
     pub today: String,
     pub updated_at_ms: u64,
@@ -149,6 +156,8 @@ pub struct SummaryResponse {
     pub last_notify_count: usize,
     pub last_run_ms: u64,
     pub error_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notify_result: Option<NotifyResult>,
 }
 
 #[derive(Clone, Debug)]
@@ -485,6 +494,7 @@ pub fn build_summary_response(
         last_notify_count: state.map_or(0, |s| s.last_notify_count),
         last_run_ms: state.map_or(0, |s| s.last_run_ms),
         error_count: cache.map_or(0, |c| c.error_count),
+        notify_result: None,
     }
 }
 

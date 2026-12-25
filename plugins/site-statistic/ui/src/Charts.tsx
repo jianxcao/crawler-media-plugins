@@ -40,7 +40,7 @@ export function DonutChart({
 
   return (
     <div className="cm-stat-chart-card">
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 10 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", flexWrap: "wrap", gap: 6, marginBottom: 10 }}>
         <strong style={{ fontSize: 13 }}>{title}</strong>
         <span className="cm-stat-muted">{totalLabel}</span>
       </div>
@@ -103,7 +103,7 @@ export function TrendChart({ trend }: { trend: TrendPoint[] }) {
   );
   return (
     <div className="cm-stat-chart-card">
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 6, marginBottom: 4 }}>
         <strong style={{ fontSize: 13 }}>近 7 日上传 / 下载增量趋势</strong>
         <span className="cm-stat-muted" style={{ display: "inline-flex", gap: 10 }}>
           <span>

@@ -1,7 +1,7 @@
 import "./style.css";
 
-import { useCallback, useEffect, useState } from "react";
-import type { PluginSurfaceProps } from "@crawler-media/plugin-ui-sdk";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { isTerminalOperation, type PluginSurfaceProps } from "@crawler-media/plugin-ui-sdk";
 import { ActionBar, Card, StatBadge, StatusPill } from "@crawler-media/plugin-ui-kit";
 
 import { DonutChart, PrecisionBanner, TrendChart } from "./Charts";
@@ -21,16 +21,27 @@ export default function SiteStatisticPage({ host }: PluginSurfaceProps) {
   const [busySite, setBusySite] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const stopWatchRef = useRef<(() => void) | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      stopWatchRef.current?.();
+      stopWatchRef.current = null;
+    };
+  }, []);
 
   const load = useCallback(async () => {
     setError(null);
     try {
       const data = await fetchSummary(host);
-      setSummary(data);
+      if (mountedRef.current) setSummary(data);
     } catch (err) {
-      setError((err as Error).message || "读取站点流量统计失败");
+      if (mountedRef.current) setError((err as Error).message || "读取站点流量统计失败");
     } finally {
-      setLoading(false);
+      if (mountedRef.current) setLoading(false);
     }
   }, [host]);
 
@@ -44,12 +55,21 @@ export default function SiteStatisticPage({ host }: PluginSurfaceProps) {
     setMessage(null);
     try {
       const data = await refreshStats(host, { send_notify: sendNotify });
+      if (!mountedRef.current) return;
       setSummary(data);
-      setMessage(sendNotify ? "已刷新并提交统计通知" : "全部站点数据已刷新");
+      if (sendNotify) {
+        if (data.notify_result && !data.notify_result.sent) {
+          setError(data.notify_result.reason || "已刷新，但未发送通知");
+        } else {
+          setMessage(data.notify_result?.reason || "已刷新并提交统计通知");
+        }
+      } else {
+        setMessage("全部站点数据已刷新");
+      }
     } catch (err) {
-      setError((err as Error).message || "刷新站点数据失败");
+      if (mountedRef.current) setError((err as Error).message || "刷新站点数据失败");
     } finally {
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   };
 
@@ -59,12 +79,13 @@ export default function SiteStatisticPage({ host }: PluginSurfaceProps) {
     setMessage(null);
     try {
       const data = await refreshStats(host, { site_id: siteId, send_notify: false });
+      if (!mountedRef.current) return;
       setSummary(data);
       setMessage("单站数据已刷新");
     } catch (err) {
-      setError((err as Error).message || "刷新站点失败");
+      if (mountedRef.current) setError((err as Error).message || "刷新站点失败");
     } finally {
-      setBusySite(null);
+      if (mountedRef.current) setBusySite(null);
     }
   };
 
@@ -73,23 +94,37 @@ export default function SiteStatisticPage({ host }: PluginSurfaceProps) {
     setError(null);
     setMessage(null);
     try {
+      const tasks = await host.tasks.list({ limit: 50 });
+      const collectTask = tasks.items.find((t) => t.task_id === "collect");
+      if (!collectTask) {
+        if (mountedRef.current) {
+          setBusy(false);
+          setError("未找到 collect 采集任务");
+        }
+        return;
+      }
       const op = await host.tasks.run(
         "collect",
         { force_refresh: true },
         {
-          expectedRevision: "0",
+          expectedRevision: collectTask.definition_revision,
           idempotencyKey: `site-stat-ui-${Date.now()}`,
         },
       );
+      if (!mountedRef.current) return;
       setMessage(`采集任务已提交（${op.operation_id.slice(0, 8)}），稍后自动更新`);
-      const stop = host.operations.watch(op.operation_id, (state) => {
-        if (["succeeded", "failed", "cancelled", "rejected"].includes(state.state)) {
-          stop();
+      stopWatchRef.current?.();
+      stopWatchRef.current = host.operations.watch(op.operation_id, (state) => {
+        if (isTerminalOperation(state.state)) {
+          stopWatchRef.current?.();
+          stopWatchRef.current = null;
+          if (!mountedRef.current) return;
           setBusy(false);
           void load();
         }
       });
     } catch (err) {
+      if (!mountedRef.current) return;
       setBusy(false);
       setError((err as Error).message || "提交采集任务失败");
     }
@@ -236,7 +271,9 @@ export default function SiteStatisticPage({ host }: PluginSurfaceProps) {
                     </td>
                     <td>{row.updated_day || "—"}</td>
                     <td>{row.username || "—"}</td>
-                    <td>{row.user_level || "—"}</td>
+                    <td className="cm-stat-level-cell" title={row.user_level ?? undefined}>
+                      {row.user_level || "—"}
+                    </td>
                     <td className="cm-stat-up">
                       {formatTraffic(row.uploaded, row.upload_approximate)}
                     </td>
