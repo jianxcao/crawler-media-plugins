@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import type { PluginHostSDK } from "@crawler-media/plugin-ui-sdk";
 
 import {
@@ -7,6 +8,7 @@ import {
   type PlayUrlResponse,
   clearLinkCache,
   copyCloud,
+  copyToClipboard,
   createCloudDir,
   deleteCloud,
   fetchPlayUrl,
@@ -35,7 +37,9 @@ import {
   SearchIcon,
   TrashIcon,
 } from "../icons";
+import { CloudFolderPickerModal } from "./CloudFolderPickerModal";
 import { Modal } from "./Modal";
+import { Tooltip } from "./Tooltip";
 
 interface CloudTabProps {
   host: PluginHostSDK;
@@ -48,10 +52,13 @@ interface CloudTabProps {
 type DialogState =
   | { kind: "mkdir" }
   | { kind: "rename"; entry: CloudEntry }
-  | { kind: "move"; entry: CloudEntry }
-  | { kind: "copy"; entry: CloudEntry }
-  | { kind: "delete"; entry: CloudEntry }
+  | { kind: "delete"; entries: CloudEntry[] }
   | null;
+
+type PickerState = {
+  mode: "move" | "copy";
+  entries: CloudEntry[];
+} | null;
 
 export function CloudTab({
   host,
@@ -68,6 +75,8 @@ export function CloudTab({
   const [syncedAt, setSyncedAt] = useState(0);
   const [loading, setLoading] = useState(false);
 
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+
   const [searchText, setSearchText] = useState("");
   const [searching, setSearching] = useState(false);
   const [searchResults, setSearchResults] = useState<CloudEntry[] | null>(null);
@@ -76,7 +85,9 @@ export function CloudTab({
   const [dialog, setDialog] = useState<DialogState>(null);
   const [dialogValue, setDialogValue] = useState("");
   const [dialogBusy, setDialogBusy] = useState(false);
+  const [picker, setPicker] = useState<PickerState>(null);
 
+  const scrollRef = useRef<HTMLDivElement | null>(null);
   const current = crumbs[crumbs.length - 1];
 
   const loadDir = useCallback(
@@ -89,6 +100,10 @@ export function CloudTab({
         setSource(res.source);
         setSyncedAt(res.synced_at);
         setSearchResults(null);
+        setSelectedIds(new Set());
+        if (scrollRef.current) {
+          scrollRef.current.scrollTop = 0;
+        }
       } catch (err) {
         onError((err as Error).message || "读取云盘目录失败");
       } finally {
@@ -104,14 +119,34 @@ export function CloudTab({
     }
   }, [overview?.capabilities.can_browse, current.cid, current.path, loadDir]);
 
+  const displayItems = searchResults ?? items;
+  const mediaExts = overview?.config.strm.media_exts;
+
+  const selectedEntries = useMemo(
+    () => displayItems.filter((it) => selectedIds.has(it.file_id)),
+    [displayItems, selectedIds],
+  );
+
+  const allSelected = displayItems.length > 0 && selectedEntries.length === displayItems.length;
+
+  const rowVirtualizer = useVirtualizer({
+    count: displayItems.length,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => 46,
+    overscan: 12,
+    getItemKey: (index) => displayItems[index]?.file_id ?? index,
+  });
+
   const enterDir = (entry: CloudEntry) => {
-    const nextPath = entry.path || (current.path === "/" ? `/${entry.name}` : `${current.path}/${entry.name}`);
+    const nextPath =
+      entry.path || (current.path === "/" ? `/${entry.name}` : `${current.path}/${entry.name}`);
     setCrumbs((prev) => [...prev, { cid: entry.file_id, name: entry.name, path: nextPath }]);
   };
 
   const jumpToCrumb = (idx: number) => {
     setCrumbs((prev) => prev.slice(0, idx + 1));
     setSearchResults(null);
+    setSelectedIds(new Set());
   };
 
   const handleSearch = async () => {
@@ -123,8 +158,9 @@ export function CloudTab({
     setSearching(true);
     onError(null);
     try {
-      const res = await searchCloud(host, q, 100);
+      const res = await searchCloud(host, q, 200);
       setSearchResults(res.items);
+      setSelectedIds(new Set());
     } catch (err) {
       onError((err as Error).message || "搜索本地缓存失败");
     } finally {
@@ -147,11 +183,24 @@ export function CloudTab({
   };
 
   const copyText = async (text: string, label: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      onMessage(`已复制${label}`);
-    } catch {
-      onMessage(`请手动复制：${text}`);
+    const ok = await copyToClipboard(text);
+    onMessage(ok ? `已复制${label}` : `请手动复制：${text}`);
+  };
+
+  const toggleSelectOne = (fileId: string, checked: boolean) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (checked) next.add(fileId);
+      else next.delete(fileId);
+      return next;
+    });
+  };
+
+  const toggleSelectAll = (checked: boolean) => {
+    if (checked) {
+      setSelectedIds(new Set(displayItems.map((it) => it.file_id)));
+    } else {
+      setSelectedIds(new Set());
     }
   };
 
@@ -177,19 +226,14 @@ export function CloudTab({
         if (!name) return;
         await renameCloud(host, dialog.entry.file_id, name);
         onMessage(`已重命名为 ${name}`);
-      } else if (dialog.kind === "move") {
-        const cid = dialogValue.trim();
-        if (!cid) return;
-        await moveCloud(host, [dialog.entry.file_id], cid, current.cid);
-        onMessage(`已移动到 CID ${cid}`);
-      } else if (dialog.kind === "copy") {
-        const cid = dialogValue.trim();
-        if (!cid) return;
-        await copyCloud(host, [dialog.entry.file_id], cid);
-        onMessage(`已复制到 CID ${cid}`);
       } else if (dialog.kind === "delete") {
-        await deleteCloud(host, [dialog.entry.file_id], current.cid);
-        onMessage(`已删除 ${dialog.entry.name}`);
+        const ids = dialog.entries.map((e) => e.file_id);
+        await deleteCloud(host, ids, current.cid);
+        onMessage(
+          dialog.entries.length === 1
+            ? `已删除 ${dialog.entries[0].name}`
+            : `已删除 ${dialog.entries.length} 项`,
+        );
       }
       setDialog(null);
       await loadDir(current.cid, current.path, true);
@@ -200,8 +244,20 @@ export function CloudTab({
     }
   };
 
-  const displayItems = searchResults ?? items;
-  const mediaExts = overview?.config.strm.media_exts;
+  const handlePickerConfirm = async (target: { cid: string; path: string; name: string }) => {
+    if (!picker) return;
+    const ids = picker.entries.map((e) => e.file_id);
+    if (picker.mode === "move") {
+      await moveCloud(host, ids, target.cid, current.cid);
+      onMessage(`已将 ${ids.length} 项移动到 ${target.path}`);
+    } else {
+      await copyCloud(host, ids, target.cid);
+      onMessage(`已将 ${ids.length} 项复制到 ${target.path}`);
+    }
+    setPicker(null);
+    setSelectedIds(new Set());
+    await loadDir(current.cid, current.path, picker.mode === "move");
+  };
 
   if (!overview?.capabilities.can_browse) {
     return (
@@ -235,15 +291,13 @@ export function CloudTab({
           </nav>
 
           <div className="cm-p115-row">
-            <span
-              className="cm-p115-pill"
-              data-tone={source === "remote" ? "info" : "ok"}
-              title={syncedAt ? `同步于 ${formatTs(syncedAt)}` : undefined}
-            >
-              <span className="cm-p115-dot" data-tone={source === "remote" ? "info" : "ok"} />
-              {source === "remote" ? "远端实时" : "本地缓存"}
-              {syncedAt > 0 ? ` · ${formatTs(syncedAt)}` : ""}
-            </span>
+            <Tooltip content={syncedAt > 0 ? `上次同步：${formatTs(syncedAt)}` : "本地目录缓存优先"}>
+              <span className="cm-p115-pill" data-tone={source === "remote" ? "info" : "ok"}>
+                <span className="cm-p115-dot" data-tone={source === "remote" ? "info" : "ok"} />
+                {source === "remote" ? "远端实时" : "本地缓存"}
+                {syncedAt > 0 ? ` · ${formatTs(syncedAt)}` : ""}
+              </span>
+            </Tooltip>
             <span className="cm-p115-pill">{displayItems.length} 项</span>
           </div>
         </div>
@@ -277,21 +331,23 @@ export function CloudTab({
                   setSearchResults(null);
                 }}
               >
-                清除搜索
+                清除
               </button>
             ) : null}
           </form>
 
           <div className="cm-p115-row">
-            <button
-              type="button"
-              className="cm-p115-btn cm-p115-btn--sm"
-              disabled={loading}
-              onClick={() => void loadDir(current.cid, current.path, true)}
-            >
-              <RefreshIcon width={14} height={14} />
-              强制刷新
-            </button>
+            <Tooltip content="忽略本地缓存，直接从 115 接口刷新当前目录">
+              <button
+                type="button"
+                className="cm-p115-btn cm-p115-btn--sm"
+                disabled={loading}
+                onClick={() => void loadDir(current.cid, current.path, true)}
+              >
+                <RefreshIcon width={14} height={14} />
+                强制刷新
+              </button>
+            </Tooltip>
             <button
               type="button"
               className="cm-p115-btn cm-p115-btn--sm cm-p115-btn--primary"
@@ -300,47 +356,92 @@ export function CloudTab({
               <PlusIcon width={14} height={14} />
               新建目录
             </button>
-            <button
-              type="button"
-              className="cm-p115-btn cm-p115-btn--sm"
-              onClick={() => {
-                void onCreateMappingFromDir(current.cid, current.path);
-              }}
-            >
-              <RouteIcon width={14} height={14} />
-              映射当前目录
-            </button>
-            <button
-              type="button"
-              className="cm-p115-btn cm-p115-btn--sm cm-p115-btn--ghost"
-              onClick={async () => {
-                try {
-                  await invalidateCloudCache(host, { cid: current.cid });
-                  onMessage("已失效当前目录缓存");
-                  await loadDir(current.cid, current.path, true);
-                } catch (err) {
-                  onError((err as Error).message || "清理缓存失败");
-                }
-              }}
-            >
-              清目录缓存
-            </button>
-            <button
-              type="button"
-              className="cm-p115-btn cm-p115-btn--sm cm-p115-btn--ghost"
-              onClick={async () => {
-                try {
-                  await clearLinkCache(host);
-                  onMessage("已清空播放直链缓存");
-                } catch (err) {
-                  onError((err as Error).message || "清空直链缓存失败");
-                }
-              }}
-            >
-              清直链缓存
-            </button>
+            <Tooltip content="以当前浏览目录作为来源创建 STRM 映射规则">
+              <button
+                type="button"
+                className="cm-p115-btn cm-p115-btn--sm"
+                onClick={() => onCreateMappingFromDir(current.cid, current.path)}
+              >
+                <RouteIcon width={14} height={14} />
+                映射当前目录
+              </button>
+            </Tooltip>
+            <Tooltip content="清空当前目录缓存并重新拉取">
+              <button
+                type="button"
+                className="cm-p115-btn cm-p115-btn--sm cm-p115-btn--ghost"
+                onClick={async () => {
+                  try {
+                    await invalidateCloudCache(host, { cid: current.cid });
+                    onMessage("已失效当前目录缓存");
+                    await loadDir(current.cid, current.path, true);
+                  } catch (err) {
+                    onError((err as Error).message || "清理缓存失败");
+                  }
+                }}
+              >
+                清目录缓存
+              </button>
+            </Tooltip>
+            <Tooltip content="清空所有已缓存的 302 播放直链">
+              <button
+                type="button"
+                className="cm-p115-btn cm-p115-btn--sm cm-p115-btn--ghost"
+                onClick={async () => {
+                  try {
+                    await clearLinkCache(host);
+                    onMessage("已清空播放直链缓存");
+                  } catch (err) {
+                    onError((err as Error).message || "清空直链缓存失败");
+                  }
+                }}
+              >
+                清直链缓存
+              </button>
+            </Tooltip>
           </div>
         </div>
+
+        {selectedEntries.length > 0 ? (
+          <div className="cm-p115-batch-bar">
+            <span className="cm-p115-row" style={{ fontSize: 13 }}>
+              <strong>已选 {selectedEntries.length} 项</strong>
+            </span>
+            <div className="cm-p115-row">
+              <button
+                type="button"
+                className="cm-p115-btn cm-p115-btn--sm"
+                onClick={() => setPicker({ mode: "move", entries: selectedEntries })}
+              >
+                <MoveIcon width={14} height={14} />
+                批量移动
+              </button>
+              <button
+                type="button"
+                className="cm-p115-btn cm-p115-btn--sm"
+                onClick={() => setPicker({ mode: "copy", entries: selectedEntries })}
+              >
+                <CopyIcon width={14} height={14} />
+                批量复制
+              </button>
+              <button
+                type="button"
+                className="cm-p115-btn cm-p115-btn--sm cm-p115-btn--danger"
+                onClick={() => openDialog({ kind: "delete", entries: selectedEntries })}
+              >
+                <TrashIcon width={14} height={14} />
+                批量删除
+              </button>
+              <button
+                type="button"
+                className="cm-p115-btn cm-p115-btn--sm cm-p115-btn--ghost"
+                onClick={() => setSelectedIds(new Set())}
+              >
+                清空选择
+              </button>
+            </div>
+          </div>
+        ) : null}
 
         {playInfo ? (
           <div className="cm-p115-playbox">
@@ -361,7 +462,9 @@ export function CloudTab({
               <span className="cm-p115-pill" data-tone="info">
                 302 直链
               </span>
-              <span className="cm-p115-playbox__url">{playInfo.data.redirect_url || playInfo.data.url}</span>
+              <span className="cm-p115-playbox__url">
+                {playInfo.data.redirect_url || playInfo.data.url}
+              </span>
               <button
                 type="button"
                 className="cm-p115-btn cm-p115-btn--sm"
@@ -390,46 +493,71 @@ export function CloudTab({
           </div>
         ) : null}
 
-        <div className="cm-p115-table-wrap">
-          <table className="cm-p115-table">
-            <thead>
-              <tr>
-                <th>名称</th>
-                <th style={{ width: 110 }}>大小</th>
-                <th style={{ width: 120 }} className="cm-p115-col-time">更新时间</th>
-                <th style={{ width: 190, textAlign: "right" }}>操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              {loading && displayItems.length === 0 ? (
-                <tr>
-                  <td colSpan={4}>
-                    <div className="cm-p115-empty">正在读取目录...</div>
-                  </td>
-                </tr>
-              ) : displayItems.length === 0 ? (
-                <tr>
-                  <td colSpan={4}>
-                    <div className="cm-p115-empty">
-                      {searchResults !== null ? "本地缓存中未找到匹配项。" : "此目录为空。"}
-                    </div>
-                  </td>
-                </tr>
-              ) : (
-                displayItems.map((entry) => {
+        <div className="cm-p115-vlist">
+          <div className="cm-p115-vlist__grid cm-p115-vlist__head">
+            <input
+              type="checkbox"
+              className="cm-p115-vlist__check"
+              checked={allSelected}
+              onChange={(e) => toggleSelectAll(e.target.checked)}
+              aria-label="全选当前列表"
+            />
+            <span>名称</span>
+            <span>大小</span>
+            <span className="cm-p115-col-time">更新时间</span>
+            <span style={{ textAlign: "right" }}>操作</span>
+          </div>
+
+          {loading && displayItems.length === 0 ? (
+            <div className="cm-p115-empty">正在读取目录...</div>
+          ) : displayItems.length === 0 ? (
+            <div className="cm-p115-empty">
+              {searchResults !== null ? "本地缓存中未找到匹配项。" : "此目录为空。"}
+            </div>
+          ) : (
+            <div
+              ref={scrollRef}
+              className="cm-p115-vlist__scroll"
+              role="list"
+              aria-label="云盘文件虚拟滚动列表"
+            >
+              <div
+                className="cm-p115-vlist__inner"
+                style={{ height: `${rowVirtualizer.getTotalSize()}px` }}
+              >
+                {rowVirtualizer.getVirtualItems().map((virtualRow) => {
+                  const entry = displayItems[virtualRow.index];
+                  if (!entry) return null;
                   const media = !entry.is_dir && isMediaFile(entry.name, mediaExts);
+                  const checked = selectedIds.has(entry.file_id);
                   return (
-                    <tr key={entry.file_id}>
-                      <td>
-                        <div className="cm-p115-file-cell">
+                    <div
+                      key={virtualRow.key}
+                      role="listitem"
+                      data-index={virtualRow.index}
+                      data-selected={checked ? "true" : "false"}
+                      className="cm-p115-vlist__grid cm-p115-vlist__row"
+                      style={{ transform: `translateY(${virtualRow.start}px)` }}
+                    >
+                      <input
+                        type="checkbox"
+                        className="cm-p115-vlist__check"
+                        checked={checked}
+                        aria-label={`选择 ${entry.name}`}
+                        onChange={(e) => toggleSelectOne(entry.file_id, e.target.checked)}
+                      />
+
+                      <div className="cm-p115-vlist__name">
+                        <div className="cm-p115-vlist__name-line">
                           {entry.is_dir ? (
                             <button
                               type="button"
                               className="cm-p115-file-btn"
+                              style={{ minWidth: 0, maxWidth: "100%" }}
                               onClick={() => enterDir(entry)}
                             >
                               <FolderIcon className="cm-p115-file-icon--dir" />
-                              <span>{entry.name}</span>
+                              <span className="cm-p115-vlist__name-text">{entry.name}</span>
                             </button>
                           ) : (
                             <>
@@ -438,91 +566,124 @@ export function CloudTab({
                               ) : (
                                 <FileIcon className="cm-p115-file-icon--other" />
                               )}
-                              <span>{entry.name}</span>
+                              <Tooltip content={entry.name} placement="top-start">
+                                <span className="cm-p115-vlist__name-text">{entry.name}</span>
+                              </Tooltip>
                             </>
                           )}
                         </div>
                         {searchResults !== null && entry.path ? (
-                          <div className="cm-p115-faint cm-p115-mono" style={{ paddingLeft: 24 }}>
+                          <div className="cm-p115-faint cm-p115-mono cm-p115-vlist__name-text" style={{ paddingLeft: 24 }}>
                             {entry.path}
                           </div>
                         ) : null}
-                      </td>
-                      <td className="cm-p115-mono cm-p115-muted">
+                      </div>
+
+                      <span className="cm-p115-mono cm-p115-muted" style={{ whiteSpace: "nowrap" }}>
                         {entry.is_dir ? "—" : formatBytes(entry.size)}
-                      </td>
-                      <td className="cm-p115-mono cm-p115-muted cm-p115-col-time" style={{ whiteSpace: "nowrap" }}>
+                      </span>
+                      <span
+                        className="cm-p115-mono cm-p115-muted cm-p115-col-time"
+                        style={{ whiteSpace: "nowrap" }}
+                      >
                         {formatTs(entry.updated_at)}
-                      </td>
-                      <td style={{ textAlign: "right" }}>
-                        <div className="cm-p115-row-actions">
-                          {entry.is_dir ? (
+                      </span>
+
+                      <div className="cm-p115-row-actions">
+                        {entry.is_dir ? (
+                          <Tooltip content="设为 STRM 映射">
                             <button
                               type="button"
                               className="cm-p115-icon-btn"
-                              title="设为 STRM 映射"
                               aria-label={`将 ${entry.name} 设为 STRM 映射`}
                               onClick={() => onCreateMappingFromDir(entry.file_id, entry.path)}
                             >
                               <RouteIcon width={15} height={15} />
                             </button>
-                          ) : (
+                          </Tooltip>
+                        ) : (
+                          <Tooltip content="获取播放链接">
                             <button
                               type="button"
                               className="cm-p115-icon-btn"
-                              title="获取播放链接"
                               aria-label={`获取 ${entry.name} 的播放链接`}
                               onClick={() => void handlePlayUrl(entry)}
                             >
                               <LinkIcon width={15} height={15} />
                             </button>
-                          )}
+                          </Tooltip>
+                        )}
+                        <Tooltip content="重命名">
                           <button
                             type="button"
                             className="cm-p115-icon-btn"
-                            title="重命名"
                             aria-label={`重命名 ${entry.name}`}
                             onClick={() => openDialog({ kind: "rename", entry }, entry.name)}
                           >
                             <EditIcon width={15} height={15} />
                           </button>
+                        </Tooltip>
+                        <Tooltip content="移动到…">
                           <button
                             type="button"
                             className="cm-p115-icon-btn"
-                            title="移动到 CID"
                             aria-label={`移动 ${entry.name}`}
-                            onClick={() => openDialog({ kind: "move", entry }, "")}
+                            onClick={() => setPicker({ mode: "move", entries: [entry] })}
                           >
                             <MoveIcon width={15} height={15} />
                           </button>
+                        </Tooltip>
+                        <Tooltip content="复制到…">
                           <button
                             type="button"
                             className="cm-p115-icon-btn"
-                            title="复制到 CID"
                             aria-label={`复制 ${entry.name}`}
-                            onClick={() => openDialog({ kind: "copy", entry }, "")}
+                            onClick={() => setPicker({ mode: "copy", entries: [entry] })}
                           >
                             <CopyIcon width={15} height={15} />
                           </button>
+                        </Tooltip>
+                        <Tooltip content="删除">
                           <button
                             type="button"
                             className="cm-p115-icon-btn cm-p115-icon-btn--danger"
-                            title="删除"
                             aria-label={`删除 ${entry.name}`}
-                            onClick={() => openDialog({ kind: "delete", entry }, "")}
+                            onClick={() => openDialog({ kind: "delete", entries: [entry] })}
                           >
                             <TrashIcon width={15} height={15} />
                           </button>
-                        </div>
-                      </td>
-                    </tr>
+                        </Tooltip>
+                      </div>
+                    </div>
                   );
-                })
-              )}
-            </tbody>
-          </table>
+                })}
+              </div>
+            </div>
+          )}
         </div>
       </section>
+
+      <CloudFolderPickerModal
+        open={picker !== null}
+        host={host}
+        title={picker?.mode === "move" ? "移动到目标文件夹" : "复制到目标文件夹"}
+        description={
+          picker
+            ? `已选择 ${picker.entries.length} 项：${picker.entries
+                .slice(0, 2)
+                .map((e) => e.name)
+                .join("、")}${picker.entries.length > 2 ? " 等" : ""}`
+            : undefined
+        }
+        confirmLabel={picker?.mode === "move" ? "确认移动" : "确认复制"}
+        excludeIds={
+          picker?.mode === "move"
+            ? picker.entries.filter((e) => e.is_dir).map((e) => e.file_id)
+            : []
+        }
+        onClose={() => setPicker(null)}
+        onConfirm={handlePickerConfirm}
+      />
 
       <Modal
         open={dialog !== null}
@@ -531,17 +692,15 @@ export function CloudTab({
             ? "新建目录"
             : dialog?.kind === "rename"
               ? "重命名"
-              : dialog?.kind === "move"
-                ? "移动到目标目录"
-                : dialog?.kind === "copy"
-                  ? "复制到目标目录"
-                  : "确认删除"
+              : "确认删除"
         }
         description={
           dialog?.kind === "mkdir"
             ? `将在 ${current.path} 下创建新文件夹`
             : dialog?.kind === "delete"
-              ? `即将删除「${dialog.entry.name}」，请确认操作。`
+              ? dialog.entries.length === 1
+                ? `即将删除「${dialog.entries[0].name}」，请确认操作。`
+                : `即将删除所选的 ${dialog.entries.length} 项内容，请确认操作。`
               : dialog
                 ? `对象：${dialog.entry.name}`
                 : undefined
@@ -574,17 +733,13 @@ export function CloudTab({
         ) : (
           <label className="cm-p115-field">
             <span className="cm-p115-field__label">
-              {dialog?.kind === "mkdir"
-                ? "文件夹名称"
-                : dialog?.kind === "rename"
-                  ? "新名称"
-                  : "目标目录 CID（根目录填 0）"}
+              {dialog?.kind === "mkdir" ? "文件夹名称" : "新名称"}
             </span>
             <input
-              className={`cm-p115-input${dialog?.kind === "move" || dialog?.kind === "copy" ? " cm-p115-mono" : ""}`}
+              className="cm-p115-input"
               value={dialogValue}
               onChange={(e) => setDialogValue(e.target.value)}
-              placeholder={dialog?.kind === "move" || dialog?.kind === "copy" ? "例如 0" : "请输入名称"}
+              placeholder="请输入名称"
               autoFocus
             />
           </label>

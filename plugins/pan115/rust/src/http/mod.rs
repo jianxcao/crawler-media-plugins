@@ -1,6 +1,7 @@
 //! HTTP router assembly for `cm.pan115` over UDS (`.sock`) or standalone TCP.
 
 pub mod admin;
+pub mod admin_auth;
 pub mod admin_extra;
 pub mod play;
 
@@ -25,6 +26,7 @@ pub fn build_router(state: AppState) -> Router {
         .with_state(state.clone());
 
     core.merge(admin::router(state.clone()))
+        .merge(admin_auth::router(state.clone()))
         .merge(admin_extra::router(state.clone()))
         .merge(play::router(state.clone()))
         .merge(state.action_hub.router())

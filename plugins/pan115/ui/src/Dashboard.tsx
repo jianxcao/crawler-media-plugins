@@ -11,6 +11,7 @@ import {
   formatBytes,
 } from "./api";
 import { CloudIcon, RefreshIcon } from "./icons";
+import { formatTs } from "./api";
 
 export default function Pan115Dashboard({ host }: PluginSurfaceProps) {
   const [data, setData] = useState<OverviewResponse | null>(null);
@@ -138,9 +139,19 @@ export default function Pan115Dashboard({ host }: PluginSurfaceProps) {
           </div>
 
           <div className="cm-p115-kpi">
-            <div className="cm-p115-kpi__label">事件游标 / 待确认</div>
+            <div className="cm-p115-kpi__label">
+              {data.runtime_mode === "host" && data.stats.pending_actions > 0
+                ? "事件游标 / 待确认"
+                : "生活事件游标"}
+            </div>
             <div className="cm-p115-kpi__value">#{data.stats.life_event_cursor}</div>
-            <div className="cm-p115-kpi__hint">待宿主确认 {data.stats.pending_actions}</div>
+            <div className="cm-p115-kpi__hint">
+              {data.runtime_mode === "host" && data.stats.pending_actions > 0
+                ? `待确认动作 ${data.stats.pending_actions}`
+                : data.stats.life_event_last_poll_at > 0
+                  ? `上次轮询 ${formatTs(data.stats.life_event_last_poll_at)}`
+                  : "尚未轮询"}
+            </div>
           </div>
         </div>
       ) : (

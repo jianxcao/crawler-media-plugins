@@ -10,7 +10,8 @@ import {
   fetchOverview,
   updateConfig,
 } from "./api";
-import { CheckIcon, CloseIcon, PlusIcon, SlidersIcon, TrashIcon } from "./icons";
+import { Tooltip } from "./components/Tooltip";
+import { CheckIcon, CloseIcon, PlusIcon, RefreshIcon, SlidersIcon, TrashIcon } from "./icons";
 
 export default function Pan115Config({ host }: PluginSurfaceProps) {
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
@@ -116,35 +117,44 @@ export default function Pan115Config({ host }: PluginSurfaceProps) {
     ]);
   };
 
+  const isStandalone = overview?.runtime_mode === "standalone";
+  const suggestedBase = overview?.suggested_public_base_url ?? "";
+  const showSyncBase = Boolean(suggestedBase && publicBaseUrl.trim() !== suggestedBase);
+  const hasLibraries = (overview?.library_roots.length ?? 0) > 0;
+
   return (
     <div className="cm-p115-root cm-p115-stack">
       {error ? (
         <div className="cm-p115-banner" data-tone="danger" role="alert">
           <span>{error}</span>
-          <button
-            type="button"
-            className="cm-p115-icon-btn"
-            style={{ width: 22, height: 22 }}
-            aria-label="关闭错误提示"
-            onClick={() => setError(null)}
-          >
-            <CloseIcon width={13} height={13} />
-          </button>
+          <Tooltip content="关闭提示">
+            <button
+              type="button"
+              className="cm-p115-icon-btn"
+              style={{ width: 22, height: 22 }}
+              aria-label="关闭错误提示"
+              onClick={() => setError(null)}
+            >
+              <CloseIcon width={13} height={13} />
+            </button>
+          </Tooltip>
         </div>
       ) : null}
 
       {message ? (
         <div className="cm-p115-banner" data-tone="ok" role="status">
           <span>{message}</span>
-          <button
-            type="button"
-            className="cm-p115-icon-btn"
-            style={{ width: 22, height: 22 }}
-            aria-label="关闭提示"
-            onClick={() => setMessage(null)}
-          >
-            <CloseIcon width={13} height={13} />
-          </button>
+          <Tooltip content="关闭提示">
+            <button
+              type="button"
+              className="cm-p115-icon-btn"
+              style={{ width: 22, height: 22 }}
+              aria-label="关闭提示"
+              onClick={() => setMessage(null)}
+            >
+              <CloseIcon width={13} height={13} />
+            </button>
+          </Tooltip>
         </div>
       ) : null}
 
@@ -156,7 +166,7 @@ export default function Pan115Config({ host }: PluginSurfaceProps) {
               基础与播放
             </h3>
             <p className="cm-p115-panel__desc">
-              控制 .strm 生成基地址、播放模式与全局默认过滤策略。目录映射规则请在「工作台 → STRM 映射」中维护。
+              控制 .strm 播放基地址、默认播放模式与全局过滤策略。目录映射规则请在「工作台 → STRM 映射」中维护。
             </p>
           </div>
           {overview ? (
@@ -184,13 +194,30 @@ export default function Pan115Config({ host }: PluginSurfaceProps) {
             />
           </label>
           <label className="cm-p115-field">
-            <span className="cm-p115-field__label">宿主访问基地址（写入 .strm URL）</span>
-            <input
-              className="cm-p115-input cm-p115-mono"
-              value={publicBaseUrl}
-              onChange={(e) => setPublicBaseUrl(e.target.value)}
-              placeholder="http://192.168.1.10:18765"
-            />
+            <span className="cm-p115-field__label">STRM 播放基地址</span>
+            <div className="cm-p115-row" style={{ flexWrap: "nowrap" }}>
+              <input
+                className="cm-p115-input cm-p115-mono"
+                value={publicBaseUrl}
+                onChange={(e) => setPublicBaseUrl(e.target.value)}
+                placeholder={suggestedBase || "http://127.0.0.1:18780"}
+              />
+              {showSyncBase ? (
+                <Tooltip content={`填入当前运行环境的默认地址：${suggestedBase}`}>
+                  <button
+                    type="button"
+                    className="cm-p115-btn cm-p115-btn--sm"
+                    onClick={() => setPublicBaseUrl(suggestedBase)}
+                  >
+                    <RefreshIcon width={13} height={13} />
+                    同步默认地址
+                  </button>
+                </Tooltip>
+              ) : null}
+            </div>
+            <span className="cm-p115-field__hint">
+              写入 .strm 文件的播放请求前缀，修改后仅影响新生成的 .strm。
+            </span>
           </label>
           <label className="cm-p115-field">
             <span className="cm-p115-field__label">默认播放模式</span>
@@ -298,17 +325,23 @@ export default function Pan115Config({ host }: PluginSurfaceProps) {
           <div>
             <h3 className="cm-p115-panel__title">自动上传规则</h3>
             <p className="cm-p115-panel__desc">
-              收到 transfer.completed 后，匹配的媒体库自动上传到 115 并原位转为 .strm。
+              {isStandalone
+                ? "独立模式下无需配置；接入媒体库服务后，可按库自动上传入库文件并原位转为 .strm。"
+                : "匹配的媒体库在完成整理入库后自动上传到 115 并原位转为 .strm。"}
             </p>
           </div>
-          <button type="button" className="cm-p115-btn cm-p115-btn--sm" onClick={addRule}>
-            <PlusIcon width={14} height={14} />
-            新增规则
-          </button>
+          {!isStandalone || rules.length > 0 ? (
+            <button type="button" className="cm-p115-btn cm-p115-btn--sm" onClick={addRule}>
+              <PlusIcon width={14} height={14} />
+              新增规则
+            </button>
+          ) : null}
         </div>
 
         {rules.length === 0 ? (
-          <div className="cm-p115-muted">暂未配置自动上传规则。</div>
+          <div className="cm-p115-muted">
+            {isStandalone ? "当前为独立运行模式，已省略自动上传规则。" : "暂未配置自动上传规则。"}
+          </div>
         ) : (
           <div className="cm-p115-stack-sm">
             {rules.map((rule, idx) => (
@@ -326,17 +359,36 @@ export default function Pan115Config({ host }: PluginSurfaceProps) {
                     />
                     <span>启用</span>
                   </label>
-                  <input
-                    className="cm-p115-input cm-p115-mono"
-                    style={{ flex: 1, minWidth: 140 }}
-                    value={rule.library_id}
-                    placeholder="library_id"
-                    onChange={(e) =>
-                      setRules((prev) =>
-                        prev.map((r, i) => (i === idx ? { ...r, library_id: e.target.value } : r)),
-                      )
-                    }
-                  />
+                  {hasLibraries ? (
+                    <select
+                      className="cm-p115-select"
+                      style={{ flex: 1, minWidth: 160 }}
+                      value={rule.library_id}
+                      onChange={(e) =>
+                        setRules((prev) =>
+                          prev.map((r, i) => (i === idx ? { ...r, library_id: e.target.value } : r)),
+                        )
+                      }
+                    >
+                      {(overview?.library_roots ?? []).map((lib) => (
+                        <option key={lib.library_id} value={lib.library_id}>
+                          {lib.name} ({lib.library_id})
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      className="cm-p115-input cm-p115-mono"
+                      style={{ flex: 1, minWidth: 140 }}
+                      value={rule.library_id}
+                      placeholder="library_id"
+                      onChange={(e) =>
+                        setRules((prev) =>
+                          prev.map((r, i) => (i === idx ? { ...r, library_id: e.target.value } : r)),
+                        )
+                      }
+                    />
+                  )}
                   <input
                     className="cm-p115-input cm-p115-mono"
                     style={{ flex: 1, minWidth: 160 }}
@@ -362,14 +414,16 @@ export default function Pan115Config({ host }: PluginSurfaceProps) {
                     />
                     <span>删本地</span>
                   </label>
-                  <button
-                    type="button"
-                    className="cm-p115-icon-btn cm-p115-icon-btn--danger"
-                    aria-label="移除规则"
-                    onClick={() => setRules((prev) => prev.filter((_, i) => i !== idx))}
-                  >
-                    <TrashIcon width={15} height={15} />
-                  </button>
+                  <Tooltip content="移除此上传规则">
+                    <button
+                      type="button"
+                      className="cm-p115-icon-btn cm-p115-icon-btn--danger"
+                      aria-label="移除规则"
+                      onClick={() => setRules((prev) => prev.filter((_, i) => i !== idx))}
+                    >
+                      <TrashIcon width={15} height={15} />
+                    </button>
+                  </Tooltip>
                 </div>
               </div>
             ))}

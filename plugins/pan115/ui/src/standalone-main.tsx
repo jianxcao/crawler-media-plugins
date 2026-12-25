@@ -113,7 +113,7 @@ function StandaloneApp() {
             </span>
             <div>
               <h1 className="cm-p115-shell__title">115 网盘 STRM</h1>
-              <p className="cm-p115-shell__sub">独立运行模式 · 宿主双主题预览</p>
+              <p className="cm-p115-shell__sub">独立运行模式</p>
             </div>
             <span
               className="cm-p115-pill"

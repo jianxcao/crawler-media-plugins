@@ -706,4 +706,32 @@ async fn plugin_health_play_redirect_proxy_upload_checkin_and_life_events() {
     assert_eq!(run_map["written_files"], 1);
     assert!(target_dir.join("Show/E01.strm").exists());
     assert!(!target_dir.join("disk/media/china/Show/E01.strm").exists());
+
+    // 12. Overview exposes runtime_mode & suggested_public_base_url; admin cookie raw copy works.
+    let ov: serde_json::Value = client
+        .get(format!("{base}/admin/overview"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(ov["runtime_mode"], "standalone");
+    assert_eq!(ov["suggested_public_base_url"], "http://127.0.0.1:0");
+
+    client
+        .post(format!("{base}/admin/auth/cookie/set"))
+        .json(&json!({ "cookie": "UID=demo; CID=cid123; SEID=seid456" }))
+        .send()
+        .await
+        .unwrap();
+    let raw_ck: serde_json::Value = client
+        .get(format!("{base}/admin/auth/cookie/raw"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(raw_ck["cookie"], "UID=demo; CID=cid123; SEID=seid456");
 }

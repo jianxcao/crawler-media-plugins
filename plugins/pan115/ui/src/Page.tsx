@@ -16,6 +16,7 @@ import { EventsTab } from "./components/EventsTab";
 import { ShareTab } from "./components/ShareTab";
 import { StrmMappingsTab } from "./components/StrmMappingsTab";
 import { UploadsTab } from "./components/UploadsTab";
+import { Tooltip } from "./components/Tooltip";
 import {
   ActivityIcon,
   CloseIcon,
@@ -155,16 +156,17 @@ export default function Pan115Page({ host }: PluginSurfaceProps) {
         <div className="cm-p115-kpi">
           <div className="cm-p115-kpi__label">
             <span>最近签到</span>
-            <button
-              type="button"
-              className="cm-p115-icon-btn"
-              style={{ width: 20, height: 20 }}
-              title="刷新总览"
-              aria-label="刷新总览"
-              onClick={() => void loadOverview()}
-            >
-              <RefreshIcon width={12} height={12} />
-            </button>
+            <Tooltip content="刷新总览状态">
+              <button
+                type="button"
+                className="cm-p115-icon-btn"
+                style={{ width: 20, height: 20 }}
+                aria-label="刷新总览"
+                onClick={() => void loadOverview()}
+              >
+                <RefreshIcon width={12} height={12} />
+              </button>
+            </Tooltip>
           </div>
           <div className="cm-p115-kpi__value">
             {overview?.stats.last_checkin?.status === "signed"

@@ -940,3 +940,213 @@
     animation: none !important;
   }
 }
+
+/* Floating UI Tooltip */
+.cm-p115-tooltip {
+  border-radius: 10px;
+  border: 1px solid var(--tooltip-stroke, rgba(243, 245, 249, 0.12));
+  background: var(--tooltip-bg, rgba(16, 18, 26, 0.97));
+  color: var(--text, #f3f5f9);
+  padding: 6px 10px;
+  font-size: 12px;
+  line-height: 1.4;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.36);
+  backdrop-filter: blur(18px);
+}
+
+/* Virtualized file list (CloudTab) */
+.cm-p115-vlist {
+  border-radius: 12px;
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.08));
+  background: var(--surface-inset, rgba(255, 255, 255, 0.03));
+  overflow: hidden;
+}
+
+.cm-p115-vlist__grid {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr) 96px 124px 206px;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+}
+
+.cm-p115-vlist__head {
+  height: 36px;
+  border-bottom: 1px solid var(--line, rgba(255, 255, 255, 0.08));
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--text-muted, rgba(243, 245, 249, 0.62));
+}
+
+.cm-p115-vlist__scroll {
+  height: min(56vh, 520px);
+  overflow-y: auto;
+  overflow-x: hidden;
+  position: relative;
+}
+
+.cm-p115-vlist__inner {
+  width: 100%;
+  position: relative;
+}
+
+.cm-p115-vlist__row {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 46px;
+  border-bottom: 1px solid var(--line, rgba(255, 255, 255, 0.05));
+  transition: background-color 140ms ease;
+}
+
+.cm-p115-vlist__row:hover {
+  background: var(--glass-fill, rgba(255, 255, 255, 0.04));
+}
+
+.cm-p115-vlist__row[data-selected="true"] {
+  background: var(--accent-soft, rgba(205, 214, 230, 0.14));
+}
+
+.cm-p115-vlist__name {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.cm-p115-vlist__name-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.cm-p115-vlist__name-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cm-p115-vlist__check {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--accent, #cdd6e6);
+  cursor: pointer;
+  margin: 0;
+}
+
+/* Batch action bar */
+.cm-p115-batch-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--info, #7fb0ff) 32%, transparent);
+  background: color-mix(in srgb, var(--info, #7fb0ff) 8%, transparent);
+}
+
+/* Lazy cloud folder tree (CloudFolderPickerModal) */
+.cm-p115-tree {
+  border-radius: 11px;
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.08));
+  background: var(--surface-inset, rgba(255, 255, 255, 0.04));
+  max-height: 330px;
+  min-height: 160px;
+  overflow-y: auto;
+  padding: 6px;
+}
+
+.cm-p115-tree__row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 34px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--text, #f3f5f9);
+  transition: background-color 140ms ease;
+}
+
+.cm-p115-tree__row:hover {
+  background: var(--glass-fill, rgba(255, 255, 255, 0.05));
+}
+
+.cm-p115-tree__row[data-selected="true"] {
+  background: var(--glass-fill-active, rgba(255, 255, 255, 0.12));
+  color: var(--text, #f3f5f9);
+  font-weight: 600;
+}
+
+.cm-p115-tree__row[data-disabled="true"] {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.cm-p115-tree__toggle {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted, rgba(243, 245, 249, 0.62));
+  width: 20px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border-radius: 5px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.cm-p115-tree__toggle:hover:not(:disabled) {
+  background: var(--glass-fill-hover, rgba(255, 255, 255, 0.08));
+  color: var(--text, #f3f5f9);
+}
+
+.cm-p115-tree__label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Auth credential card */
+.cm-p115-cred-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 11px;
+  border: 1px solid var(--line-strong, rgba(255, 255, 255, 0.15));
+  background: var(--surface-inset, rgba(255, 255, 255, 0.05));
+}
+
+.cm-p115-cred-val {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text, #f3f5f9);
+  word-break: break-all;
+  max-height: 92px;
+  overflow-y: auto;
+}
+
+@media (max-width: 767px) {
+  .cm-p115-vlist__grid {
+    grid-template-columns: 30px minmax(0, 1fr) 72px 148px;
+    gap: 6px;
+    padding: 0 8px;
+  }
+
+  .cm-p115-vlist__grid .cm-p115-col-time {
+    display: none;
+  }
+}

@@ -226,10 +226,21 @@ impl Pan115Config {
     }
 
     pub fn load_or_create(data_dir: &Path) -> Result<Self, std::io::Error> {
+        Self::load_or_create_with_base(data_dir, &default_public_base_url())
+    }
+
+    pub fn load_or_create_with_base(
+        data_dir: &Path,
+        default_base_url: &str,
+    ) -> Result<Self, std::io::Error> {
         fs::create_dir_all(data_dir)?;
         let path = Self::config_path(data_dir);
         if !path.exists() {
-            let cfg = Self::default_with_secret();
+            let mut cfg = Self::default_with_secret();
+            let trimmed = default_base_url.trim().trim_end_matches('/');
+            if !trimmed.is_empty() {
+                cfg.strm.public_base_url = trimmed.to_string();
+            }
             cfg.save_atomic(data_dir)?;
             return Ok(cfg);
         }

@@ -15,13 +15,16 @@ import {
 import {
   ChevronRightIcon,
   EditIcon,
+  FolderIcon,
   PlayIcon,
   PlusIcon,
   RefreshIcon,
   RouteIcon,
   TrashIcon,
 } from "../icons";
+import { CloudFolderPickerModal } from "./CloudFolderPickerModal";
 import { Modal } from "./Modal";
+import { Tooltip } from "./Tooltip";
 
 interface StrmMappingsTabProps {
   host: PluginHostSDK;
@@ -38,7 +41,7 @@ type TargetMode = "library" | "custom";
 function makeEmptyRule(
   overview: OverviewResponse | null,
   cid = "0",
-  cloudDir = "/disk/media/china",
+  cloudDir = "/test",
 ): StrmMappingRule {
   const firstLib = overview?.library_roots[0];
   const firstRoot = firstLib?.roots[0];
@@ -89,6 +92,7 @@ export function StrmMappingsTab({
   const [runningId, setRunningId] = useState<string | null>(null);
 
   const [modalOpen, setModalOpen] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
   const [draft, setDraft] = useState<StrmMappingRule>(() => makeEmptyRule(overview));
   const [targetMode, setTargetMode] = useState<TargetMode>("custom");
@@ -97,6 +101,7 @@ export function StrmMappingsTab({
   const [deleteConfirm, setDeleteConfirm] = useState<StrmMappingRule | null>(null);
 
   const rules = overview?.config.strm_mappings ?? [];
+  const hasLibraries = (overview?.library_roots.length ?? 0) > 0;
 
   const loadTasks = async () => {
     setLoadingTasks(true);
@@ -117,8 +122,7 @@ export function StrmMappingsTab({
   const openEditor = (rule: StrmMappingRule, idx: number | null) => {
     setEditingIndex(idx);
     setDraft({ ...rule });
-    const hasLibs = (overview?.library_roots.length ?? 0) > 0;
-    setTargetMode(rule.library_id && !rule.output_dir && hasLibs ? "library" : hasLibs && !rule.output_dir ? "library" : "custom");
+    setTargetMode(hasLibraries && rule.library_id && !rule.output_dir ? "library" : hasLibraries && !rule.output_dir ? "library" : "custom");
     setJumpDirsText((rule.jump_dirs ?? []).join(", "));
     setModalOpen(true);
   };
@@ -132,7 +136,7 @@ export function StrmMappingsTab({
 
   const saveRule = async () => {
     if (!draft.cloud_dir.trim()) {
-      onError("请填写云盘源目录路径");
+      onError("请填写或选择云盘源目录");
       return;
     }
     const cleanRule: StrmMappingRule = {
@@ -142,21 +146,21 @@ export function StrmMappingsTab({
       cloud_dir: draft.cloud_dir.trim().startsWith("/")
         ? draft.cloud_dir.trim()
         : `/${draft.cloud_dir.trim()}`,
-      library_id: targetMode === "library" ? draft.library_id : "",
-      root_id: targetMode === "library" ? draft.root_id : "",
-      target_subdir: targetMode === "library" ? draft.target_subdir.trim() : "",
-      output_dir: targetMode === "custom" ? draft.output_dir.trim() : "",
+      library_id: targetMode === "library" && hasLibraries ? draft.library_id : "",
+      root_id: targetMode === "library" && hasLibraries ? draft.root_id : "",
+      target_subdir: targetMode === "library" && hasLibraries ? draft.target_subdir.trim() : "",
+      output_dir: targetMode === "custom" || !hasLibraries ? draft.output_dir.trim() : "",
       interval_minutes: Math.max(15, Number(draft.interval_minutes) || 120),
       jump_dirs: jumpDirsText
         .split(/[,\n]/)
         .map((s) => s.trim())
         .filter(Boolean),
     };
-    if (targetMode === "custom" && !cleanRule.output_dir) {
+    if ((targetMode === "custom" || !hasLibraries) && !cleanRule.output_dir) {
       onError("请填写本地输出目录路径");
       return;
     }
-    if (targetMode === "library" && !cleanRule.library_id) {
+    if (targetMode === "library" && hasLibraries && !cleanRule.library_id) {
       onError("请选择目标媒体库");
       return;
     }
@@ -215,8 +219,8 @@ export function StrmMappingsTab({
   };
 
   const targetBasePreview =
-    targetMode === "custom"
-      ? draft.output_dir || "/test/china"
+    targetMode === "custom" || !hasLibraries
+      ? draft.output_dir || "/tmp/strm/test"
       : resolveRuleTargetDisplay(
           { ...draft, output_dir: "", library_id: draft.library_id, root_id: draft.root_id },
           overview,
@@ -234,18 +238,20 @@ export function StrmMappingsTab({
               STRM 目录映射规则
             </h3>
             <p className="cm-p115-panel__desc">
-              统一管理云盘目录 → 宿主媒体库或本地目录映射、前缀剥离、定时同步与生活事件增量同步。
+              统一管理云盘目录 → 本地输出目录映射、前缀剥离、定时同步与生活事件增量同步。
             </p>
           </div>
           <div className="cm-p115-row">
-            <button
-              type="button"
-              className="cm-p115-btn cm-p115-btn--sm"
-              onClick={() => void loadTasks()}
-            >
-              <RefreshIcon width={14} height={14} />
-              刷新任务
-            </button>
+            <Tooltip content="刷新 STRM 同步任务历史">
+              <button
+                type="button"
+                className="cm-p115-btn cm-p115-btn--sm"
+                onClick={() => void loadTasks()}
+              >
+                <RefreshIcon width={14} height={14} />
+                刷新任务
+              </button>
+            </Tooltip>
             <button
               type="button"
               className="cm-p115-btn cm-p115-btn--sm cm-p115-btn--primary"
@@ -262,8 +268,8 @@ export function StrmMappingsTab({
             <RouteIcon width={28} height={28} />
             <div>还没有 STRM 映射规则。</div>
             <span className="cm-p115-muted">
-              例如将云盘 <code className="cm-p115-mono">/disk/media/china</code> 映射到{" "}
-              <code className="cm-p115-mono">/test/china</code>，默认剥离云盘前缀。
+              例如将云盘 <code className="cm-p115-mono">/test</code> 映射到{" "}
+              <code className="cm-p115-mono">/tmp/strm/test</code>，默认剥离云盘前缀。
             </span>
           </div>
         ) : (
@@ -274,13 +280,14 @@ export function StrmMappingsTab({
                 <div key={rule.id} className="cm-p115-rule-card">
                   <div className="cm-p115-between">
                     <div className="cm-p115-row">
-                      <span
-                        className="cm-p115-dot"
-                        data-tone={rule.enabled ? "ok" : undefined}
-                      />
+                      <span className="cm-p115-dot" data-tone={rule.enabled ? "ok" : undefined} />
                       <strong style={{ fontSize: 14 }}>{rule.name}</strong>
                       <span className="cm-p115-pill">
-                        {rule.mode === "api" ? "强制实时" : rule.mode === "db" ? "仅本地缓存" : "缓存优先"}
+                        {rule.mode === "api"
+                          ? "强制实时"
+                          : rule.mode === "db"
+                            ? "仅本地缓存"
+                            : "缓存优先"}
                       </span>
                       {rule.keep_cloud_prefix ? (
                         <span className="cm-p115-pill">保留云盘前缀</span>
@@ -304,24 +311,26 @@ export function StrmMappingsTab({
                         <PlayIcon width={13} height={13} />
                         {runningId === rule.id ? "同步中..." : "立即同步"}
                       </button>
-                      <button
-                        type="button"
-                        className="cm-p115-icon-btn"
-                        title="编辑规则"
-                        aria-label={`编辑规则 ${rule.name}`}
-                        onClick={() => openEditor(rule, idx)}
-                      >
-                        <EditIcon width={15} height={15} />
-                      </button>
-                      <button
-                        type="button"
-                        className="cm-p115-icon-btn cm-p115-icon-btn--danger"
-                        title="删除规则"
-                        aria-label={`删除规则 ${rule.name}`}
-                        onClick={() => setDeleteConfirm(rule)}
-                      >
-                        <TrashIcon width={15} height={15} />
-                      </button>
+                      <Tooltip content="编辑映射规则">
+                        <button
+                          type="button"
+                          className="cm-p115-icon-btn"
+                          aria-label={`编辑规则 ${rule.name}`}
+                          onClick={() => openEditor(rule, idx)}
+                        >
+                          <EditIcon width={15} height={15} />
+                        </button>
+                      </Tooltip>
+                      <Tooltip content="删除映射规则">
+                        <button
+                          type="button"
+                          className="cm-p115-icon-btn cm-p115-icon-btn--danger"
+                          aria-label={`删除规则 ${rule.name}`}
+                          onClick={() => setDeleteConfirm(rule)}
+                        >
+                          <TrashIcon width={15} height={15} />
+                        </button>
+                      </Tooltip>
                     </div>
                   </div>
                   <div className="cm-p115-rule-route">
@@ -424,7 +433,7 @@ export function StrmMappingsTab({
               className="cm-p115-input"
               value={draft.name}
               onChange={(e) => setDraft((d) => ({ ...d, name: e.target.value }))}
-              placeholder="例如 国产剧集"
+              placeholder="例如 测试目录"
             />
           </label>
           <label className="cm-p115-field">
@@ -439,54 +448,60 @@ export function StrmMappingsTab({
               <option value="db">仅本地缓存（零 API）</option>
             </select>
           </label>
-          <label className="cm-p115-field">
-            <span className="cm-p115-field__label">云盘源目录</span>
+        </div>
+
+        <label className="cm-p115-field">
+          <span className="cm-p115-field__label">云盘源目录</span>
+          <div className="cm-p115-row" style={{ flexWrap: "nowrap" }}>
             <input
               className="cm-p115-input cm-p115-mono"
               value={draft.cloud_dir}
               onChange={(e) => setDraft((d) => ({ ...d, cloud_dir: e.target.value }))}
-              placeholder="/disk/media/china"
+              placeholder="/test"
             />
-          </label>
-          <label className="cm-p115-field">
-            <span className="cm-p115-field__label">云盘目录 CID</span>
-            <input
-              className="cm-p115-input cm-p115-mono"
-              value={draft.cloud_cid}
-              onChange={(e) => setDraft((d) => ({ ...d, cloud_cid: e.target.value }))}
-              placeholder="0"
-            />
-          </label>
-        </div>
+            <button
+              type="button"
+              className="cm-p115-btn"
+              onClick={() => setPickerOpen(true)}
+            >
+              <FolderIcon width={14} height={14} />
+              选择目录
+            </button>
+          </div>
+          <span className="cm-p115-field__hint cm-p115-mono">
+            当前已绑定 CID：{draft.cloud_cid || "0"}（选择目录会自动填充）
+          </span>
+        </label>
 
         <div className="cm-p115-stack-sm">
-          <div className="cm-p115-between">
-            <span className="cm-p115-field__label">输出目标</span>
-            <div className="cm-p115-seg">
-              <button
-                type="button"
-                className="cm-p115-seg__item"
-                data-active={targetMode === "library" ? "true" : "false"}
-                onClick={() => setTargetMode("library")}
-                disabled={(overview?.library_roots.length ?? 0) === 0}
-              >
-                宿主媒体库
-              </button>
-              <button
-                type="button"
-                className="cm-p115-seg__item"
-                data-active={targetMode === "custom" ? "true" : "false"}
-                onClick={() => setTargetMode("custom")}
-              >
-                自定义本地目录
-              </button>
+          {hasLibraries ? (
+            <div className="cm-p115-between">
+              <span className="cm-p115-field__label">输出目标</span>
+              <div className="cm-p115-seg">
+                <button
+                  type="button"
+                  className="cm-p115-seg__item"
+                  data-active={targetMode === "library" ? "true" : "false"}
+                  onClick={() => setTargetMode("library")}
+                >
+                  关联媒体库
+                </button>
+                <button
+                  type="button"
+                  className="cm-p115-seg__item"
+                  data-active={targetMode === "custom" ? "true" : "false"}
+                  onClick={() => setTargetMode("custom")}
+                >
+                  自定义本地目录
+                </button>
+              </div>
             </div>
-          </div>
+          ) : null}
 
-          {targetMode === "library" ? (
+          {hasLibraries && targetMode === "library" ? (
             <div className="cm-p115-two-col">
               <label className="cm-p115-field">
-                <span className="cm-p115-field__label">媒体库</span>
+                <span className="cm-p115-field__label">媒体库（自动同步自宿主）</span>
                 <select
                   className="cm-p115-select"
                   value={draft.library_id}
@@ -532,16 +547,16 @@ export function StrmMappingsTab({
             </div>
           ) : (
             <label className="cm-p115-field">
-              <span className="cm-p115-field__label">本地输出目录（须在授权可写目录内）</span>
+              <span className="cm-p115-field__label">本地输出目录</span>
               <input
                 className="cm-p115-input cm-p115-mono"
                 value={draft.output_dir}
                 onChange={(e) => setDraft((d) => ({ ...d, output_dir: e.target.value }))}
-                placeholder={overview?.writable_dirs[0] ?? "/test/china"}
+                placeholder={overview?.writable_dirs[0] ?? "/tmp/strm/test"}
               />
               {overview && overview.writable_dirs.length > 0 ? (
                 <span className="cm-p115-field__hint">
-                  已授权目录：{overview.writable_dirs.join("、")}
+                  可写目录：{overview.writable_dirs.join("、")}
                 </span>
               ) : null}
             </label>
@@ -560,11 +575,14 @@ export function StrmMappingsTab({
               <span>保留云盘目录前缀</span>
             </label>
           </div>
-          <span className="cm-p115-mono">
-            {draft.cloud_dir || "/disk/media/china"}/电影示例/Demo.mkv
-          </span>
+          <span className="cm-p115-mono">{draft.cloud_dir || "/test"}/电影示例/Demo.mkv</span>
           <span className="cm-p115-mono" style={{ color: "var(--ok)" }}>
-            → {previewMappedPath(draft.cloud_dir || "/disk/media/china", targetBasePreview, draft.keep_cloud_prefix)}
+            →{" "}
+            {previewMappedPath(
+              draft.cloud_dir || "/test",
+              targetBasePreview,
+              draft.keep_cloud_prefix,
+            )}
           </span>
         </div>
 
@@ -644,6 +662,23 @@ export function StrmMappingsTab({
           </label>
         </div>
       </Modal>
+
+      <CloudFolderPickerModal
+        open={pickerOpen}
+        host={host}
+        title="选择云盘源目录"
+        confirmLabel="使用此目录"
+        onClose={() => setPickerOpen(false)}
+        onConfirm={(target) => {
+          setDraft((d) => ({
+            ...d,
+            cloud_cid: target.cid,
+            cloud_dir: target.path,
+            name: d.name.trim() && d.name !== "新建映射" ? d.name : target.path.split("/").filter(Boolean).pop() || "根目录",
+          }));
+          setPickerOpen(false);
+        }}
+      />
 
       <Modal
         open={deleteConfirm !== null}

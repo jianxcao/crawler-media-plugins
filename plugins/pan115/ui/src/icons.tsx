@@ -218,3 +218,43 @@ export const RouteIcon = (p: IconProps) =>
       <path d="M8.5 19H14a3 3 0 0 0 0-6h-4a3 3 0 0 1 0-6h5.5" />
     </>,
   );
+
+export const ChevronDownIcon = (p: IconProps) => svg(p, <path d="m6 9 6 6 6-6" />);
+
+export const EyeIcon = (p: IconProps) =>
+  svg(
+    p,
+    <>
+      <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" />
+      <circle cx={12} cy={12} r={3} />
+    </>,
+  );
+
+export const EyeOffIcon = (p: IconProps) =>
+  svg(
+    p,
+    <>
+      <path d="M10.7 5.1A10.9 10.9 0 0 1 12 5c6.5 0 10 7 10 7a17.6 17.6 0 0 1-2.2 3.2" />
+      <path d="M6.6 6.6A17.7 17.7 0 0 0 2 12s3.5 7 10 7a10.6 10.6 0 0 0 5.4-1.6" />
+      <path d="M14.1 14.1a3 3 0 0 1-4.2-4.2" />
+      <path d="m2 2 20 20" />
+    </>,
+  );
+
+export const FolderPlusIcon = (p: IconProps) =>
+  svg(
+    p,
+    <>
+      <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z" />
+      <path d="M12 11v6M9 14h6" />
+    </>,
+  );
+
+export const CheckSquareIcon = (p: IconProps) =>
+  svg(
+    p,
+    <>
+      <rect x={3} y={3} width={18} height={18} rx={3} />
+      <path d="m8 12 3 3 5-6" />
+    </>,
+  );

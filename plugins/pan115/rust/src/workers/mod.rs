@@ -13,7 +13,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crawler_process_plugin_sdk::{
-    ActionAckRequest, ActionHub, ActionStore, LibraryRoots, PluginAction, PluginRuntimeEnv,
+    ActionAckRequest, ActionHub, ActionStore, LibraryRoots, ListenTarget, PluginAction,
+    PluginRuntimeEnv,
 };
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
@@ -108,7 +109,22 @@ pub struct AppState {
 
 impl AppState {
     pub async fn init(env: PluginRuntimeEnv) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
-        let cfg = Pan115Config::load_or_create(&env.data_dir)?;
+        let listen_base = match &env.listen {
+            ListenTarget::Tcp(addr) => {
+                let ip = if addr.ip().is_unspecified() {
+                    "127.0.0.1".to_string()
+                } else {
+                    addr.ip().to_string()
+                };
+                format!("http://{ip}:{}", addr.port())
+            }
+            ListenTarget::Unix(_) => std::env::var("CM_HOST_PUBLIC_BASE_URL")
+                .ok()
+                .map(|s| s.trim().trim_end_matches('/').to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "http://127.0.0.1:18765".into()),
+        };
+        let cfg = Pan115Config::load_or_create_with_base(&env.data_dir, &listen_base)?;
         let catalog_db = CatalogDb::open(&env.data_dir)?;
         let state_db = StateDb::open(&env.data_dir)?;
         let client = reqwest::Client::builder()
@@ -202,6 +218,31 @@ impl AppState {
             .values()
             .flat_map(|v| v.iter().cloned())
             .collect()
+    }
+
+    pub fn runtime_mode(&self) -> &'static str {
+        match self.env.listen {
+            ListenTarget::Tcp(_) => "standalone",
+            ListenTarget::Unix(_) => "host",
+        }
+    }
+
+    pub fn suggested_public_base_url(&self) -> String {
+        match &self.env.listen {
+            ListenTarget::Tcp(addr) => {
+                let ip = if addr.ip().is_unspecified() {
+                    "127.0.0.1".to_string()
+                } else {
+                    addr.ip().to_string()
+                };
+                format!("http://{ip}:{}", addr.port())
+            }
+            ListenTarget::Unix(_) => std::env::var("CM_HOST_PUBLIC_BASE_URL")
+                .ok()
+                .map(|s| s.trim().trim_end_matches('/').to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "http://127.0.0.1:18765".into()),
+        }
     }
 }
 

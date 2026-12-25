@@ -115,6 +115,8 @@ export interface CheckInRecord {
 export interface OverviewResponse {
   version: string;
   plugin_id: string;
+  runtime_mode: "standalone" | "host";
+  suggested_public_base_url: string;
   capabilities: CapabilitySummary;
   config: Pan115ConfigSummary;
   library_roots: LibraryRoots[];
@@ -293,6 +295,37 @@ export function setManualCookie(
   cookie: string,
 ): Promise<{ ok: boolean; capabilities: CapabilitySummary }> {
   return req(host, "/admin/auth/cookie/set", { method: "POST", body: { cookie } });
+}
+
+export function fetchRawCookie(host: PluginHostSDK): Promise<{ cookie: string }> {
+  return req(host, "/admin/auth/cookie/raw");
+}
+
+export async function copyToClipboard(text: string): Promise<boolean> {
+  if (!text) return false;
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // fall through to execCommand fallback
+  }
+  try {
+    const el = document.createElement("textarea");
+    el.value = text;
+    el.setAttribute("readonly", "");
+    el.style.position = "fixed";
+    el.style.top = "-9999px";
+    el.style.opacity = "0";
+    document.body.appendChild(el);
+    el.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(el);
+    return ok;
+  } catch {
+    return false;
+  }
 }
 
 export function startOpenQr(host: PluginHostSDK, appId?: string): Promise<OpenQrSession> {
