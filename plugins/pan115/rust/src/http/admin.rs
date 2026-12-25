@@ -3,7 +3,7 @@
 use std::convert::Infallible;
 use std::time::Duration;
 
-use axum::extract::{Query, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::routing::{get, post};
@@ -14,11 +14,11 @@ use tokio_stream::StreamExt;
 use tokio_stream::wrappers::BroadcastStream;
 
 use crate::config::{
-    CheckInConfig, LibraryUploadRule, LifeEventsConfig, PlayMode, StrmScheduleRule,
+    CheckInConfig, LibraryUploadRule, LifeEventsConfig, PlayMode, StrmMappingRule,
 };
 use crate::driver::cookie::qrcode::{QRCODE_APPS, QrCodeAuthClient};
 use crate::driver::open_api::{OpenApiDriver, OpenTokenState};
-use crate::workers::bulk_strm::{BulkStrmRequest, run_bulk_strm};
+use crate::workers::bulk_strm::{BulkStrmRequest, run_bulk_strm, run_strm_mapping};
 use crate::workers::upload::{ManualUploadRequest, enqueue_manual_upload};
 use crate::workers::{AppState, build_strm_url, now_ms};
 
@@ -50,6 +50,7 @@ pub fn router(state: AppState) -> Router {
         .route("/admin/uploads/stream", get(stream_uploads))
         .route("/admin/strm/tasks", get(list_strm_tasks))
         .route("/admin/strm/generate", post(generate_strm))
+        .route("/admin/strm/mappings/{id}/run", post(run_mapping_route))
         .with_state(state)
 }
 
@@ -122,7 +123,7 @@ pub struct UpdateConfigRequest {
     #[serde(default)]
     pub skip_existing_strm: Option<bool>,
     #[serde(default)]
-    pub strm_schedules: Option<Vec<StrmScheduleRule>>,
+    pub strm_mappings: Option<Vec<StrmMappingRule>>,
     #[serde(default)]
     pub upload_rules: Option<Vec<LibraryUploadRule>>,
     #[serde(default)]
@@ -177,8 +178,8 @@ pub async fn update_config(
     if let Some(skip) = req.skip_existing_strm {
         next.strm.skip_existing_strm = skip;
     }
-    if let Some(schedules) = req.strm_schedules {
-        next.strm_schedules = schedules;
+    if let Some(mappings) = req.strm_mappings {
+        next.strm_mappings = mappings;
     }
     if let Some(rules) = req.upload_rules {
         next.upload_rules = rules;
@@ -749,6 +750,33 @@ async fn generate_strm(
     Json(req): Json<BulkStrmRequest>,
 ) -> ApiResult {
     let task = run_bulk_strm(state, req)
+        .await
+        .map_err(|e| err_json(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(serde_json::to_value(task).unwrap_or_default()))
+}
+
+#[derive(Deserialize, Default)]
+struct RunMappingReq {
+    #[serde(default)]
+    mode: Option<String>,
+}
+
+async fn run_mapping_route(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    body: Option<Json<RunMappingReq>>,
+) -> ApiResult {
+    let mode_override = body.and_then(|Json(r)| r.mode);
+    let rule = state
+        .config
+        .read()
+        .await
+        .strm_mappings
+        .iter()
+        .find(|r| r.id == id)
+        .cloned()
+        .ok_or_else(|| err_json(StatusCode::NOT_FOUND, format!("mapping rule not found: {id}")))?;
+    let task = run_strm_mapping(state, rule, mode_override)
         .await
         .map_err(|e| err_json(StatusCode::BAD_REQUEST, e))?;
     Ok(Json(serde_json::to_value(task).unwrap_or_default()))

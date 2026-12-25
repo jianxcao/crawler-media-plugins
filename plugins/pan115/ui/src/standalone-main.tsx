@@ -1,4 +1,5 @@
 import "../../../../packages/plugin-ui-kit/src/style.css";
+import "./standalone-theme.css";
 import "./style.css";
 
 import { useEffect, useMemo, useState } from "react";
@@ -8,6 +9,7 @@ import type { Json, PluginHostSDK } from "@crawler-media/plugin-ui-sdk";
 import Pan115Config from "./Config";
 import Pan115Dashboard from "./Dashboard";
 import Pan115Page from "./Page";
+import { CloudIcon, MoonIcon, SunIcon } from "./icons";
 
 function createStandaloneHost(): PluginHostSDK {
   const endpoint: PluginHostSDK["endpoint"] = {
@@ -55,11 +57,32 @@ function createStandaloneHost(): PluginHostSDK {
 }
 
 type ViewId = "page" | "config" | "dashboard";
+type ThemeId = "silver" | "paper";
 
 function StandaloneApp() {
   const host = useMemo(() => createStandaloneHost(), []);
   const [view, setView] = useState<ViewId>("page");
+  const [theme, setTheme] = useState<ThemeId>(() => {
+    try {
+      return window.localStorage.getItem("cm-p115-theme") === "paper" ? "paper" : "silver";
+    } catch {
+      return "silver";
+    }
+  });
   const [healthy, setHealthy] = useState<"checking" | "ok" | "down">("checking");
+
+  useEffect(() => {
+    if (theme === "paper") {
+      document.documentElement.setAttribute("data-theme", "paper");
+    } else {
+      document.documentElement.removeAttribute("data-theme");
+    }
+    try {
+      window.localStorage.setItem("cm-p115-theme", theme);
+    } catch {
+      // ignore storage errors
+    }
+  }, [theme]);
 
   useEffect(() => {
     let active = true;
@@ -81,34 +104,25 @@ function StandaloneApp() {
   }, []);
 
   return (
-    <div
-      style={{
-        minHeight: "100vh",
-        padding: "20px 24px",
-        background: "var(--bg, #f8fafc)",
-        color: "var(--fg, #0f172a)",
-        fontFamily:
-          '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif',
-      }}
-    >
-      <div style={{ maxWidth: 1180, margin: "0 auto" }} className="cm-p115-stack">
-        <header
-          style={{
-            display: "flex",
-            flexWrap: "wrap",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 12,
-            paddingBottom: 12,
-            borderBottom: "1px solid var(--border, rgba(148, 163, 184, 0.35))",
-          }}
-        >
-          <div className="cm-p115-row">
-            <strong style={{ fontSize: 18 }}>115 网盘 STRM · 独立调试模式</strong>
+    <div className="cm-p115-shell">
+      <div className="cm-p115-shell__inner">
+        <header className="cm-p115-shell__header">
+          <div className="cm-p115-shell__brand">
+            <span className="cm-p115-shell__mark">
+              <CloudIcon width={17} height={17} />
+            </span>
+            <div>
+              <h1 className="cm-p115-shell__title">115 网盘 STRM</h1>
+              <p className="cm-p115-shell__sub">独立运行模式 · 宿主双主题预览</p>
+            </div>
             <span
-              className="cm-plugin-status-pill"
-              data-tone={healthy === "ok" ? "ok" : healthy === "down" ? "danger" : "neutral"}
+              className="cm-p115-pill"
+              data-tone={healthy === "ok" ? "ok" : healthy === "down" ? "danger" : undefined}
             >
+              <span
+                className="cm-p115-dot"
+                data-tone={healthy === "ok" ? "ok" : healthy === "down" ? "danger" : undefined}
+              />
               {healthy === "ok"
                 ? "后端已连接"
                 : healthy === "down"
@@ -116,25 +130,38 @@ function StandaloneApp() {
                   : "检测中..."}
             </span>
           </div>
-          <nav className="cm-p115-row">
-            {(
-              [
-                ["page", "工作台"],
-                ["config", "设置"],
-                ["dashboard", "仪表盘"],
-              ] as Array<[ViewId, string]>
-            ).map(([id, label]) => (
-              <button
-                key={id}
-                type="button"
-                className="cm-p115-tab"
-                data-active={view === id ? "true" : "false"}
-                onClick={() => setView(id)}
-              >
-                {label}
-              </button>
-            ))}
-          </nav>
+
+          <div className="cm-p115-row">
+            <nav className="cm-p115-tabs" aria-label="视图切换">
+              {(
+                [
+                  ["page", "工作台"],
+                  ["config", "设置"],
+                  ["dashboard", "仪表盘"],
+                ] as Array<[ViewId, string]>
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  className="cm-p115-tab"
+                  data-active={view === id ? "true" : "false"}
+                  onClick={() => setView(id)}
+                >
+                  {label}
+                </button>
+              ))}
+            </nav>
+
+            <button
+              type="button"
+              className="cm-p115-btn cm-p115-btn--sm"
+              aria-label={theme === "silver" ? "切换到浅色纸感主题" : "切换到深色银玻璃主题"}
+              onClick={() => setTheme((t) => (t === "silver" ? "paper" : "silver"))}
+            >
+              {theme === "silver" ? <SunIcon width={14} height={14} /> : <MoonIcon width={14} height={14} />}
+              <span>{theme === "silver" ? "纸感浅色" : "银玻璃暗色"}</span>
+            </button>
+          </div>
         </header>
 
         <main>

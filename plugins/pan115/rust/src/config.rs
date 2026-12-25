@@ -3,6 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crawler_process_plugin_sdk::LibraryRoots;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 
@@ -48,28 +49,43 @@ pub struct LibraryUploadRule {
     pub min_size_bytes: u64,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct StrmScheduleRule {
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StrmMappingRule {
     pub id: String,
     pub name: String,
     #[serde(default = "default_true")]
     pub enabled: bool,
-    #[serde(default = "default_cache_mode")]
-    pub mode: String,
     #[serde(default = "default_zero")]
     pub cloud_cid: String,
     pub cloud_dir: String,
-    pub output_dir: String,
     #[serde(default)]
     pub library_id: String,
     #[serde(default)]
     pub root_id: String,
     #[serde(default)]
-    pub prune_stale: bool,
+    pub target_subdir: String,
+    #[serde(default)]
+    pub output_dir: String,
+    /// When `false` (default), strips `cloud_dir` prefix so `/disk/media/china/Show/E01.mkv`
+    /// maps to `<output_dir>/Show/E01.strm`.
+    #[serde(default)]
+    pub keep_cloud_prefix: bool,
+    #[serde(default = "default_cache_mode")]
+    pub mode: String,
+    #[serde(default)]
+    pub jump_dirs: Vec<String>,
     #[serde(default)]
     pub download_subtitles: bool,
+    #[serde(default = "default_true")]
+    pub skip_existing_strm: bool,
+    #[serde(default)]
+    pub prune_stale: bool,
+    #[serde(default)]
+    pub schedule_enabled: bool,
     #[serde(default = "default_strm_interval_mins")]
     pub interval_minutes: u64,
+    #[serde(default)]
+    pub life_event_sync: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -141,14 +157,6 @@ pub struct LifeEventsConfig {
     pub app: String,
     #[serde(default = "default_life_poll_secs")]
     pub poll_interval_secs: u64,
-    #[serde(default)]
-    pub sync_cloud_dir: String,
-    #[serde(default)]
-    pub sync_library_id: String,
-    #[serde(default)]
-    pub sync_root_id: String,
-    #[serde(default)]
-    pub strm_output_dir: String,
 }
 
 impl Default for LifeEventsConfig {
@@ -157,10 +165,6 @@ impl Default for LifeEventsConfig {
             enabled: false,
             app: default_life_app(),
             poll_interval_secs: default_life_poll_secs(),
-            sync_cloud_dir: String::new(),
-            sync_library_id: String::new(),
-            sync_root_id: String::new(),
-            strm_output_dir: String::new(),
         }
     }
 }
@@ -174,7 +178,7 @@ pub struct Pan115Config {
     #[serde(default)]
     pub strm: StrmConfig,
     #[serde(default)]
-    pub strm_schedules: Vec<StrmScheduleRule>,
+    pub strm_mappings: Vec<StrmMappingRule>,
     #[serde(default)]
     pub upload_rules: Vec<LibraryUploadRule>,
     #[serde(default)]
@@ -194,7 +198,7 @@ pub struct Pan115ConfigSummary {
     pub has_open_tokens: bool,
     pub open_token_expires_at: i64,
     pub strm: StrmConfigPublic,
-    pub strm_schedules: Vec<StrmScheduleRule>,
+    pub strm_mappings: Vec<StrmMappingRule>,
     pub upload_rules: Vec<LibraryUploadRule>,
     pub checkin: CheckInConfig,
     pub life_events: LifeEventsConfig,
@@ -258,7 +262,7 @@ impl Pan115Config {
                 sign_secret: generate_secret_hex(),
                 ..StrmConfig::default()
             },
-            strm_schedules: Vec::new(),
+            strm_mappings: Vec::new(),
             upload_rules: Vec::new(),
             checkin: CheckInConfig::default(),
             life_events: LifeEventsConfig::default(),
@@ -312,7 +316,7 @@ impl Pan115Config {
                 download_subtitles: self.strm.download_subtitles,
                 skip_existing_strm: self.strm.skip_existing_strm,
             },
-            strm_schedules: self.strm_schedules.clone(),
+            strm_mappings: self.strm_mappings.clone(),
             upload_rules: self.upload_rules.clone(),
             checkin: self.checkin.clone(),
             life_events: self.life_events.clone(),
@@ -325,6 +329,78 @@ impl Pan115Config {
             .iter()
             .find(|r| r.enabled && r.library_id == library_id)
     }
+}
+
+/// Map a full cloud path to a relative local path according to `cloud_dir` and `keep_cloud_prefix`.
+/// Strips `cloud_dir` only on a segment boundary (`/disk/media/china` will NOT match `/disk/media/china2`).
+pub fn map_cloud_path_to_rel(
+    cloud_path: &str,
+    cloud_dir: &str,
+    keep_cloud_prefix: bool,
+) -> String {
+    let norm_path = format!("/{}", cloud_path.trim().trim_matches('/'));
+    if keep_cloud_prefix {
+        return norm_path.trim_start_matches('/').to_string();
+    }
+    let norm_base = cloud_dir.trim().trim_matches('/');
+    if norm_base.is_empty() {
+        return norm_path.trim_start_matches('/').to_string();
+    }
+    let base_prefix = format!("/{norm_base}/");
+    if let Some(rest) = norm_path.strip_prefix(&base_prefix) {
+        return rest.to_string();
+    }
+    if norm_path == format!("/{norm_base}") {
+        return String::new();
+    }
+    norm_path.trim_start_matches('/').to_string()
+}
+
+/// Check whether `cloud_path` lies inside `cloud_dir` on a segment boundary.
+pub fn cloud_path_in_dir(cloud_path: &str, cloud_dir: &str) -> bool {
+    let norm_path = format!("/{}", cloud_path.trim().trim_matches('/'));
+    let norm_base = cloud_dir.trim().trim_matches('/');
+    if norm_base.is_empty() {
+        return true;
+    }
+    norm_path == format!("/{norm_base}")
+        || norm_path.starts_with(&format!("/{norm_base}/"))
+}
+
+/// Resolve the local target directory for a `StrmMappingRule` (library root + optional subdir, or custom `output_dir`).
+pub fn resolve_mapping_output_dir(
+    rule: &StrmMappingRule,
+    library_roots: &[LibraryRoots],
+) -> Result<PathBuf, String> {
+    let lib_id = rule.library_id.trim();
+    if !lib_id.is_empty() {
+        let lib = library_roots
+            .iter()
+            .find(|l| l.library_id == lib_id)
+            .ok_or_else(|| format!("未找到宿主媒体库：{lib_id}"))?;
+        let root_entry = if rule.root_id.trim().is_empty() {
+            lib.roots.first()
+        } else {
+            lib.roots.iter().find(|r| r.root_id == rule.root_id.trim())
+        }
+        .ok_or_else(|| format!("媒体库 {lib_id} 未找到对应根目录"))?;
+        let sub = rule.target_subdir.trim();
+        if sub.is_empty() {
+            return Ok(root_entry.path.clone());
+        }
+        if Path::new(sub).is_absolute()
+            || sub.contains('\\')
+            || sub.split('/').any(|seg| seg == "..")
+        {
+            return Err(format!("非法子目录：{sub}"));
+        }
+        return Ok(root_entry.path.join(sub.trim_matches('/')));
+    }
+    let out = rule.output_dir.trim();
+    if out.is_empty() {
+        return Err("请选择宿主媒体库或填写本地输出目录".into());
+    }
+    Ok(PathBuf::from(out))
 }
 
 fn generate_secret_hex() -> String {
@@ -424,5 +500,68 @@ mod tests {
         assert!(summary.has_cookie);
         assert!(!summary.cookie_preview.contains("CID=abcdef"));
         assert!(summary.strm.has_sign_secret);
+    }
+
+    #[test]
+    fn map_cloud_path_respects_prefix_boundary_and_keep_flag() {
+        assert_eq!(
+            map_cloud_path_to_rel("/disk/media/china/Show/E01.mkv", "/disk/media/china", false),
+            "Show/E01.mkv"
+        );
+        assert_eq!(
+            map_cloud_path_to_rel("/disk/media/china/Show/E01.mkv", "/disk/media/china/", true),
+            "disk/media/china/Show/E01.mkv"
+        );
+        assert_eq!(
+            map_cloud_path_to_rel("/disk/media/china2/A.mkv", "/disk/media/china", false),
+            "disk/media/china2/A.mkv"
+        );
+        assert!(cloud_path_in_dir("/disk/media/china/A.mkv", "/disk/media/china"));
+        assert!(!cloud_path_in_dir("/disk/media/china2/A.mkv", "/disk/media/china"));
+    }
+
+    #[test]
+    fn resolve_mapping_output_dir_handles_library_and_custom_paths() {
+        use crawler_process_plugin_sdk::LibraryRootEntry;
+        let libs = vec![LibraryRoots {
+            library_id: "lib-tv".into(),
+            name: "剧集".into(),
+            roots: vec![LibraryRootEntry {
+                root_id: "r1".into(),
+                path: PathBuf::from("/media/tv"),
+            }],
+        }];
+        let mut rule = StrmMappingRule {
+            id: "m1".into(),
+            name: "国产剧".into(),
+            enabled: true,
+            cloud_cid: "0".into(),
+            cloud_dir: "/disk/media/china".into(),
+            library_id: "lib-tv".into(),
+            root_id: "r1".into(),
+            target_subdir: "china".into(),
+            output_dir: String::new(),
+            keep_cloud_prefix: false,
+            mode: "cache".into(),
+            jump_dirs: Vec::new(),
+            download_subtitles: false,
+            skip_existing_strm: true,
+            prune_stale: false,
+            schedule_enabled: false,
+            interval_minutes: 120,
+            life_event_sync: false,
+        };
+        assert_eq!(
+            resolve_mapping_output_dir(&rule, &libs).unwrap(),
+            PathBuf::from("/media/tv/china")
+        );
+        rule.target_subdir = "../escape".into();
+        assert!(resolve_mapping_output_dir(&rule, &libs).is_err());
+        rule.library_id.clear();
+        rule.output_dir = "/test/china".into();
+        assert_eq!(
+            resolve_mapping_output_dir(&rule, &libs).unwrap(),
+            PathBuf::from("/test/china")
+        );
     }
 }

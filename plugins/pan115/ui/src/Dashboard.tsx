@@ -2,7 +2,6 @@ import "./style.css";
 
 import { useCallback, useEffect, useState } from "react";
 import type { PluginSurfaceProps } from "@crawler-media/plugin-ui-sdk";
-import { Card, StatBadge, StatusPill } from "@crawler-media/plugin-ui-kit";
 
 import {
   type OverviewResponse,
@@ -11,6 +10,7 @@ import {
   fetchOverview,
   formatBytes,
 } from "./api";
+import { CloudIcon, RefreshIcon } from "./icons";
 
 export default function Pan115Dashboard({ host }: PluginSurfaceProps) {
   const [data, setData] = useState<OverviewResponse | null>(null);
@@ -38,57 +38,114 @@ export default function Pan115Dashboard({ host }: PluginSurfaceProps) {
     void load();
   }, [load]);
 
+  const hasCookie = Boolean(data?.capabilities.has_cookie);
+  const hasOpen = Boolean(data?.capabilities.has_open_api);
+  const spacePct =
+    space && space.total_bytes > 0
+      ? Math.min(100, Math.max(0, (space.used_bytes / space.total_bytes) * 100))
+      : 0;
+
   return (
-    <Card
-      title="115 网盘 STRM"
-      description="独立进程运行 · Cookie + Open API 统一驱动 · DB 优先目录缓存"
-      actions={
+    <section className="cm-p115-root cm-p115-panel">
+      <div className="cm-p115-panel__head">
+        <div>
+          <h3 className="cm-p115-panel__title">
+            <CloudIcon />
+            115 网盘 STRM
+          </h3>
+          <p className="cm-p115-panel__desc">
+            独立进程 · Cookie + Open API 统一驱动 · 本地目录缓存优先
+          </p>
+        </div>
         <div className="cm-p115-row">
           {data ? (
-            <StatusPill
-              label={
-                data.capabilities.can_upload
-                  ? data.capabilities.has_cookie && data.capabilities.has_open_api
-                    ? "双通道就绪"
-                    : data.capabilities.has_open_api
-                      ? "仅 OpenAPI"
-                      : "仅 Cookie"
-                  : "待授权"
-              }
-              tone={data.capabilities.can_upload ? "ok" : "warn"}
-            />
+            <span
+              className="cm-p115-pill"
+              data-tone={hasCookie && hasOpen ? "ok" : hasCookie || hasOpen ? "info" : "warn"}
+            >
+              <span
+                className="cm-p115-dot"
+                data-tone={hasCookie && hasOpen ? "ok" : hasCookie || hasOpen ? "info" : "warn"}
+              />
+              {hasCookie && hasOpen
+                ? "双通道就绪"
+                : hasOpen
+                  ? "仅 OpenAPI"
+                  : hasCookie
+                    ? "仅 Cookie"
+                    : "待授权"}
+            </span>
           ) : null}
-          <button type="button" className="cm-p115-btn" onClick={() => void load()}>
+          <button
+            type="button"
+            className="cm-p115-btn cm-p115-btn--sm"
+            onClick={() => void load()}
+          >
+            <RefreshIcon width={13} height={13} />
             刷新
           </button>
         </div>
-      }
-    >
+      </div>
+
       {error ? (
-        <div className="cm-p115-error">{error}</div>
+        <div className="cm-p115-banner" data-tone="danger">
+          <span>{error}</span>
+        </div>
       ) : data ? (
-        <div className="cm-p115-grid">
-          <StatBadge
-            label="网盘空间"
-            value={space && space.total_bytes > 0 ? formatBytes(space.used_bytes) : "—"}
-            hint={
-              space && space.total_bytes > 0
+        <div className="cm-p115-kpi-strip">
+          <div className="cm-p115-kpi">
+            <div className="cm-p115-kpi__label">
+              <span>网盘空间</span>
+              {space?.vip ? <span className="cm-p115-pill" data-tone="ok">VIP</span> : null}
+            </div>
+            <div className="cm-p115-kpi__value">
+              {space && space.total_bytes > 0 ? formatBytes(space.used_bytes) : "—"}
+            </div>
+            <div className="cm-p115-progress">
+              <div
+                className="cm-p115-progress__bar"
+                data-tone={spacePct > 90 ? "warn" : "info"}
+                style={{ width: `${spacePct}%` }}
+              />
+            </div>
+            <div className="cm-p115-kpi__hint">
+              {space && space.total_bytes > 0
                 ? `总容量 ${formatBytes(space.total_bytes)}`
-                : undefined
-            }
-          />
-          <StatBadge label="云盘目录缓存" value={String(data.stats.catalog_entries)} />
-          <StatBadge label="待宿主确认动作" value={String(data.stats.pending_actions)} />
-          <StatBadge
-            label="最近签到"
-            value={data.stats.last_checkin?.status ?? "未记录"}
-            hint={data.stats.last_checkin?.day_key}
-          />
-          <StatBadge label="生活事件游标" value={String(data.stats.life_event_cursor)} />
+                : "连接后显示"}
+            </div>
+          </div>
+
+          <div className="cm-p115-kpi">
+            <div className="cm-p115-kpi__label">目录缓存条目</div>
+            <div className="cm-p115-kpi__value">
+              {data.stats.catalog_entries.toLocaleString("zh-CN")}
+            </div>
+            <div className="cm-p115-kpi__hint">
+              映射规则 {data.config.strm_mappings.length} 条
+            </div>
+          </div>
+
+          <div className="cm-p115-kpi">
+            <div className="cm-p115-kpi__label">最近签到</div>
+            <div className="cm-p115-kpi__value">
+              {data.stats.last_checkin?.status === "signed"
+                ? "已签到"
+                : data.stats.last_checkin?.status === "already_signed"
+                  ? "今日已签"
+                  : data.stats.last_checkin?.status || "未记录"}
+            </div>
+            <div className="cm-p115-kpi__hint">{data.stats.last_checkin?.day_key || "—"}</div>
+          </div>
+
+          <div className="cm-p115-kpi">
+            <div className="cm-p115-kpi__label">事件游标 / 待确认</div>
+            <div className="cm-p115-kpi__value">#{data.stats.life_event_cursor}</div>
+            <div className="cm-p115-kpi__hint">待宿主确认 {data.stats.pending_actions}</div>
+          </div>
         </div>
       ) : (
         <div className="cm-p115-muted">加载中...</div>
       )}
-    </Card>
+    </section>
   );
 }

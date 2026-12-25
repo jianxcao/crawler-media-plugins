@@ -656,4 +656,54 @@ async fn plugin_health_play_redirect_proxy_upload_checkin_and_life_events() {
         .unwrap();
     assert_eq!(alias_redir.status(), StatusCode::FOUND);
     assert_eq!(seen_ua.lock().unwrap().as_deref(), Some("IINA/1.3"));
+
+    // 11. STRM mapping rule strips cloud_dir prefix (`/disk/media/china` -> `<tmp>/test/china`).
+    let mapped_out = tempfile::tempdir().unwrap();
+    let target_dir = mapped_out.path().join("test/china");
+    state
+        .catalog_db
+        .upsert_batch(&[cm_pan115::store::CloudEntry {
+            file_id: "map-f1".into(),
+            parent_id: "map-d1".into(),
+            name: "E01.mkv".into(),
+            path: "/disk/media/china/Show/E01.mkv".into(),
+            is_dir: false,
+            size: 1024,
+            sha1: String::new(),
+            pick_code: "pc_rapid_1".into(),
+            updated_at: 100,
+        }])
+        .unwrap();
+    let put_cfg = client
+        .put(format!("{base}/admin/config"))
+        .json(&json!({
+            "strm_mappings": [{
+                "id": "map-china",
+                "name": "国产剧",
+                "enabled": true,
+                "cloud_cid": "0",
+                "cloud_dir": "/disk/media/china",
+                "output_dir": target_dir.to_string_lossy(),
+                "keep_cloud_prefix": false,
+                "mode": "db",
+                "skip_existing_strm": true
+            }]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(put_cfg.status(), StatusCode::OK);
+    let run_map: serde_json::Value = client
+        .post(format!("{base}/admin/strm/mappings/map-china/run"))
+        .json(&json!({ "mode": "db" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(run_map["status"], "completed");
+    assert_eq!(run_map["written_files"], 1);
+    assert!(target_dir.join("Show/E01.strm").exists());
+    assert!(!target_dir.join("disk/media/china/Show/E01.strm").exists());
 }

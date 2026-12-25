@@ -8,6 +8,7 @@ use crawler_process_plugin_sdk::{LibraryRefreshAction, PluginAction};
 use serde::Deserialize;
 
 use super::{AppState, build_strm_url, ensure_within_allowed_dirs, now_ms};
+use crate::config::{StrmMappingRule, map_cloud_path_to_rel, resolve_mapping_output_dir};
 use crate::store::{CloudEntry, StrmTaskRecord};
 
 #[derive(Clone, Debug, Deserialize)]
@@ -27,11 +28,50 @@ pub struct BulkStrmRequest {
     #[serde(default)]
     pub prune_stale: bool,
     #[serde(default)]
+    pub keep_cloud_prefix: bool,
+    #[serde(default)]
     pub jump_dirs: Option<Vec<String>>,
     #[serde(default)]
     pub download_subtitles: Option<bool>,
     #[serde(default)]
     pub skip_existing_strm: Option<bool>,
+}
+
+/// Resolve a `StrmMappingRule` to its local output path and execute a bulk `.strm` sync.
+pub async fn run_strm_mapping(
+    state: AppState,
+    rule: StrmMappingRule,
+    mode_override: Option<String>,
+) -> Result<StrmTaskRecord, String> {
+    let roots = state.library_roots.read().await.clone();
+    let output_dir = resolve_mapping_output_dir(&rule, &roots)?;
+    let mode = mode_override
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| {
+            if rule.mode.trim().is_empty() {
+                "cache".into()
+            } else {
+                rule.mode.clone()
+            }
+        });
+    let req = BulkStrmRequest {
+        mode,
+        cloud_cid: if rule.cloud_cid.trim().is_empty() {
+            "0".into()
+        } else {
+            rule.cloud_cid
+        },
+        cloud_dir: rule.cloud_dir,
+        output_dir: output_dir.to_string_lossy().to_string(),
+        library_id: (!rule.library_id.trim().is_empty()).then_some(rule.library_id),
+        root_id: (!rule.root_id.trim().is_empty()).then_some(rule.root_id),
+        prune_stale: rule.prune_stale,
+        keep_cloud_prefix: rule.keep_cloud_prefix,
+        jump_dirs: (!rule.jump_dirs.is_empty()).then_some(rule.jump_dirs),
+        download_subtitles: Some(rule.download_subtitles),
+        skip_existing_strm: Some(rule.skip_existing_strm),
+    };
+    run_bulk_strm(state, req).await
 }
 
 fn default_mode() -> String {
@@ -140,7 +180,6 @@ async fn execute_bulk_strm(
         .await?
     };
 
-    let prefix = req.cloud_dir.trim_end_matches('/');
     let mut expected_rel_paths = HashSet::new();
     let mut refresh_paths = Vec::new();
     let mut written = 0u64;
@@ -157,15 +196,11 @@ async fn execute_bulk_strm(
             continue;
         }
         total += 1;
-        let rel = entry
-            .path
-            .strip_prefix(prefix)
-            .unwrap_or(&entry.path)
-            .trim_start_matches('/');
+        let rel = map_cloud_path_to_rel(&entry.path, &req.cloud_dir, req.keep_cloud_prefix);
         if rel.is_empty() {
             continue;
         }
-        let strm_rel = replace_ext_with_strm(rel);
+        let strm_rel = replace_ext_with_strm(&rel);
         let target_path = output_dir.join(&strm_rel);
         expected_rel_paths.insert(strm_rel.clone());
         if skip_existing && target_path.exists() {
@@ -207,6 +242,7 @@ async fn execute_bulk_strm(
             &cfg.strm.subtitle_exts,
             &jump_dirs,
             skip_existing,
+            req.keep_cloud_prefix,
         )
         .await;
     }
@@ -270,6 +306,7 @@ async fn download_companion_subtitles(
     subtitle_exts: &[String],
     jump_dirs: &[String],
     skip_existing: bool,
+    keep_cloud_prefix: bool,
 ) -> u64 {
     let subs = match state
         .catalog_db
@@ -281,17 +318,12 @@ async fn download_companion_subtitles(
             return 0;
         }
     };
-    let prefix = cloud_dir.trim_end_matches('/');
     let mut downloaded = 0u64;
     for sub in subs {
         if sub.pick_code.trim().is_empty() || should_skip_path(&sub.path, jump_dirs) {
             continue;
         }
-        let rel = sub
-            .path
-            .strip_prefix(prefix)
-            .unwrap_or(&sub.path)
-            .trim_start_matches('/');
+        let rel = map_cloud_path_to_rel(&sub.path, cloud_dir, keep_cloud_prefix);
         if rel.is_empty() {
             continue;
         }

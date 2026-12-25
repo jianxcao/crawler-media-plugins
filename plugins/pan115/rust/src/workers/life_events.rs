@@ -1,11 +1,13 @@
 //! 115 life-events polling worker keeping `pan115_catalog.db` (and optional `.strm` dir) in sync.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use serde::Serialize;
 
-use super::bulk_strm::{BulkStrmRequest, run_bulk_strm};
+use super::bulk_strm::run_strm_mapping;
 use super::{AppState, now_ms};
+use crate::config::cloud_path_in_dir;
 use crate::driver::cookie::life_events::{
     LIFE_EVENT_COPY_FILE, LIFE_EVENT_DELETE_FILE, LIFE_EVENT_FILE_RENAME, LIFE_EVENT_FOLDER_RENAME,
     LIFE_EVENT_MOVE_FILE, LIFE_EVENT_RECEIVE_FILES, LIFE_EVENT_UPLOAD_FILE,
@@ -82,13 +84,15 @@ pub async fn run_life_events_poll(state: &AppState) -> Result<LifeEventsPollSumm
         .save_life_event_cursor(cursor, now)
         .map_err(|e| format!("save life event cursor failed: {e}"))?;
 
-    let mut catalog_changed = false;
+    let mut changed_paths = Vec::new();
     for item in &collected {
         match item.event_type {
             LIFE_EVENT_DELETE_FILE => {
+                if let Ok(Some(existing)) = state.catalog_db.get_by_id(&item.file_id) {
+                    changed_paths.push(existing.path);
+                }
                 let _ = state.catalog_db.delete_by_id(&item.file_id);
                 let _ = state.catalog_db.invalidate_dir(&item.parent_id);
-                catalog_changed = true;
             }
             LIFE_EVENT_UPLOAD_FILE
             | LIFE_EVENT_RECEIVE_FILES
@@ -108,6 +112,7 @@ pub async fn run_life_events_poll(state: &AppState) -> Result<LifeEventsPollSumm
                 } else {
                     format!("{}/{}", parent_path.trim_end_matches('/'), item.file_name)
                 };
+                changed_paths.push(full_path.clone());
                 let is_dir = item.event_type == LIFE_EVENT_FOLDER_RENAME;
                 let existing_size = state
                     .catalog_db
@@ -128,36 +133,33 @@ pub async fn run_life_events_poll(state: &AppState) -> Result<LifeEventsPollSumm
                     updated_at: item.update_time,
                 }]);
                 let _ = state.catalog_db.invalidate_dir(&item.parent_id);
-                catalog_changed = true;
             }
             _ => {}
         }
     }
 
-    let mut triggered_strm_sync = false;
-    if catalog_changed
-        && !cfg.life_events.sync_cloud_dir.trim().is_empty()
-        && !cfg.life_events.strm_output_dir.trim().is_empty()
+    let mut triggered_rule_ids = HashSet::new();
+    for changed in &changed_paths {
+        if let Some(best) = cfg
+            .strm_mappings
+            .iter()
+            .filter(|r| r.enabled && r.life_event_sync && cloud_path_in_dir(changed, &r.cloud_dir))
+            .max_by_key(|r| r.cloud_dir.trim_matches('/').len())
+        {
+            triggered_rule_ids.insert(best.id.clone());
+        }
+    }
+    let triggered_strm_sync = !triggered_rule_ids.is_empty();
+    for rule in cfg
+        .strm_mappings
+        .into_iter()
+        .filter(|r| triggered_rule_ids.contains(&r.id))
     {
-        triggered_strm_sync = true;
         let state_bg = state.clone();
-        let req = BulkStrmRequest {
-            mode: "db".into(),
-            cloud_cid: "0".into(),
-            cloud_dir: cfg.life_events.sync_cloud_dir.clone(),
-            output_dir: cfg.life_events.strm_output_dir.clone(),
-            library_id: (!cfg.life_events.sync_library_id.trim().is_empty())
-                .then(|| cfg.life_events.sync_library_id.clone()),
-            root_id: (!cfg.life_events.sync_root_id.trim().is_empty())
-                .then(|| cfg.life_events.sync_root_id.clone()),
-            prune_stale: false,
-            jump_dirs: None,
-            download_subtitles: None,
-            skip_existing_strm: None,
-        };
+        let rule_id = rule.id.clone();
         tokio::spawn(async move {
-            if let Err(err) = run_bulk_strm(state_bg, req).await {
-                tracing::warn!(error = %err, "life-event triggered strm sync failed");
+            if let Err(err) = run_strm_mapping(state_bg, rule, Some("db".into())).await {
+                tracing::warn!(rule_id = %rule_id, error = %err, "life-event triggered strm mapping failed");
             }
         });
     }

@@ -11,19 +11,25 @@ export interface LibraryUploadRule {
   min_size_bytes: number;
 }
 
-export interface StrmScheduleRule {
+export interface StrmMappingRule {
   id: string;
   name: string;
   enabled: boolean;
-  mode: StrmSyncMode;
   cloud_cid: string;
   cloud_dir: string;
-  output_dir: string;
   library_id: string;
   root_id: string;
-  prune_stale: boolean;
+  target_subdir: string;
+  output_dir: string;
+  keep_cloud_prefix: boolean;
+  mode: StrmSyncMode;
+  jump_dirs: string[];
   download_subtitles: boolean;
+  skip_existing_strm: boolean;
+  prune_stale: boolean;
+  schedule_enabled: boolean;
   interval_minutes: number;
+  life_event_sync: boolean;
 }
 
 export interface CheckInConfig {
@@ -35,10 +41,6 @@ export interface LifeEventsConfig {
   enabled: boolean;
   app: string;
   poll_interval_secs: number;
-  sync_cloud_dir: string;
-  sync_library_id: string;
-  sync_root_id: string;
-  strm_output_dir: string;
 }
 
 export interface Pan115ConfigSummary {
@@ -61,7 +63,7 @@ export interface Pan115ConfigSummary {
     download_subtitles: boolean;
     skip_existing_strm: boolean;
   };
-  strm_schedules: StrmScheduleRule[];
+  strm_mappings: StrmMappingRule[];
   upload_rules: LibraryUploadRule[];
   checkin: CheckInConfig;
   life_events: LifeEventsConfig;
@@ -144,6 +146,13 @@ export interface CloudListResponse {
   synced_at: number;
   stale_ttl_secs?: number;
   items: CloudEntry[];
+}
+
+export interface PlayUrlResponse {
+  pick_code: string;
+  url: string;
+  redirect_url: string;
+  proxy_url: string;
 }
 
 export interface ShareFile {
@@ -335,13 +344,6 @@ export function searchCloud(
   return req(host, "/admin/cloud/search", { query: { q, limit: String(limit) } });
 }
 
-export interface PlayUrlResponse {
-  pick_code: string;
-  url: string;
-  redirect_url: string;
-  proxy_url: string;
-}
-
 export function fetchPlayUrl(host: PluginHostSDK, pickCode: string): Promise<PlayUrlResponse> {
   return req(host, "/admin/cloud/play-url", { query: { pick_code: pickCode } });
 }
@@ -459,12 +461,24 @@ export function generateStrm(
     output_dir: string;
     library_id?: string;
     prune_stale: boolean;
+    keep_cloud_prefix?: boolean;
     jump_dirs?: string[];
     download_subtitles?: boolean;
     skip_existing_strm?: boolean;
   },
 ): Promise<StrmTaskRecord> {
   return req(host, "/admin/strm/generate", { method: "POST", body });
+}
+
+export function runStrmMapping(
+  host: PluginHostSDK,
+  id: string,
+  mode?: StrmSyncMode,
+): Promise<StrmTaskRecord> {
+  return req(host, `/admin/strm/mappings/${encodeURIComponent(id)}/run`, {
+    method: "POST",
+    body: mode ? { mode } : {},
+  });
 }
 
 export function fetchCheckinStatus(host: PluginHostSDK): Promise<{
@@ -507,6 +521,29 @@ export function pollLifeEvents(
   return req(host, "/admin/life-events/poll", { method: "POST", body: {} });
 }
 
+export function isMediaFile(name: string, exts?: string[]): boolean {
+  const idx = name.lastIndexOf(".");
+  if (idx <= 0 || idx === name.length - 1) return false;
+  const ext = name.slice(idx + 1).toLowerCase();
+  const list = exts && exts.length > 0 ? exts : ["mkv", "mp4", "avi", "mov", "ts", "m2ts", "webm", "iso"];
+  return list.includes(ext);
+}
+
+export function previewMappedPath(
+  cloudDir: string,
+  targetBase: string,
+  keepCloudPrefix: boolean,
+): string {
+  const cleanCloud = `/${cloudDir.trim().replace(/^\/+|\/+$/g, "")}`;
+  const sampleRel = "电影示例/Demo.mkv";
+  const cleanTarget = targetBase.trim().replace(/\/+$/, "") || "/test";
+  if (keepCloudPrefix) {
+    const prefix = cleanCloud === "/" ? "" : cleanCloud;
+    return `${cleanTarget}${prefix}/${sampleRel.replace(/\.mkv$/, ".strm")}`;
+  }
+  return `${cleanTarget}/${sampleRel.replace(/\.mkv$/, ".strm")}`;
+}
+
 export function formatBytes(bytes: number): string {
   if (!bytes || bytes <= 0) return "0 B";
   const units = ["B", "KB", "MB", "GB", "TB", "PB"];
@@ -522,7 +559,12 @@ export function formatBytes(bytes: number): string {
 export function formatTs(ms: number): string {
   if (!ms || ms <= 0) return "—";
   const d = new Date(ms < 10_000_000_000 ? ms * 1000 : ms);
-  return d.toLocaleString("zh-CN");
+  return d.toLocaleString("zh-CN", {
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
 }
 
 export function lifeEventLabel(type: number): string {

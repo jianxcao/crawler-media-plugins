@@ -2,33 +2,27 @@
   "version": 1,
   "files": [
     {
-      "path": "ui/assets/_virtual_mf-localSharedImportMap___mfe_internal__cmPan115__mf_owner__1--w5B_DbZ.js",
-      "sha256": "299106428c2fbbb8dc47d9f55bd140c25aa99e34666479d3b44a2b43c13f828d",
+      "path": "ui/assets/_virtual_mf-localSharedImportMap___mfe_internal__cmPan115__mf_owner__1-D1_Om1qq.js",
+      "sha256": "f3d74dacf5e87749e0a680a472f4c944f1bb265580e0c75957f19e19fc00f1a2",
       "size": 1112,
       "content_type": "application/javascript"
     },
     {
-      "path": "ui/assets/api-DH7P6bo9.js",
-      "sha256": "7bcb882bf02a05a6f5f0621b9f371f08be8ea039f6ac83a6c28394008a342ee4",
-      "size": 9579,
+      "path": "ui/assets/App-DOBhZIt7.js",
+      "sha256": "6af0b003969c438da073bcfe4c3916dbac099d02e985188f822f3aad4e76371b",
+      "size": 129,
       "content_type": "application/javascript"
     },
     {
-      "path": "ui/assets/App-ChsAyoBD.js",
-      "sha256": "05c83ebc34e4ca6975c2f12bd8b1535567df9fe92b17a63e4b09c6b5617399a8",
-      "size": 127,
+      "path": "ui/assets/Config-B8eiIZE-.js",
+      "sha256": "9d938b1cc691dadbf43923ea7d2ef3c0ca4fdfc0b9bb8f24a0211007c2f26cf8",
+      "size": 10005,
       "content_type": "application/javascript"
     },
     {
-      "path": "ui/assets/Config-BcUjX3vF.js",
-      "sha256": "b71e7e0f5402eff428ffc1fd9cad10e3b48c79b46561ebeeb6399356fe1f5082",
-      "size": 10416,
-      "content_type": "application/javascript"
-    },
-    {
-      "path": "ui/assets/Dashboard-CuNo8w98.js",
-      "sha256": "b2800e3ff7495afbfe63df668864d9a0c84976ea75ae63fc906d7f84494fd2f1",
-      "size": 1528,
+      "path": "ui/assets/Dashboard-DUwFU-ot.js",
+      "sha256": "deda75cf724084a88d0384025d097bb5180877ec65d389a5725723786aced692",
+      "size": 3123,
       "content_type": "application/javascript"
     },
     {
@@ -38,9 +32,15 @@
       "content_type": "application/javascript"
     },
     {
-      "path": "ui/assets/hostInit-B_eyCiF6.js",
-      "sha256": "e54cf6a5f4c45bfab68f08f4c078fe820cd7cc2174803b7ba2a985916b65a95b",
+      "path": "ui/assets/hostInit-GjDOAmRk.js",
+      "sha256": "b0319c3591ec9f525d1baa341435add6dcb4b98641befd51729ab26d6c53c1b3",
       "size": 5623,
+      "content_type": "application/javascript"
+    },
+    {
+      "path": "ui/assets/icons-uWitpHIH.js",
+      "sha256": "755f1f9f5da135a8ab4bbaa31756204b4ae025fbf77c8f38eb54488868962074",
+      "size": 11113,
       "content_type": "application/javascript"
     },
     {
@@ -56,32 +56,32 @@
       "content_type": "application/javascript"
     },
     {
-      "path": "ui/assets/Page-f4tw0use.js",
-      "sha256": "b31dffc161ad80055e95221f23e7d1480e0bc29fbe37d191be45f5a9ac5f9f9f",
-      "size": 24214,
+      "path": "ui/assets/Page-DavulO5_.js",
+      "sha256": "636692d2487f842b873a5854db714237d76d27362a9bf6cc9ff9a36ef2af0739",
+      "size": 49404,
       "content_type": "application/javascript"
     },
     {
-      "path": "ui/assets/pendingShares-C-yCp2Qa.js",
-      "sha256": "0e4ba65bdff2ed230758802e60bcad4ce17c7a5b2407fdbd22347fc0e751e5a7",
+      "path": "ui/assets/pendingShares-DaLL-LaW.js",
+      "sha256": "862e8e67799893349ce330ac816d327ef3d7ccb6ada825a631fd09d83a9e49db",
       "size": 1562,
       "content_type": "application/javascript"
     },
     {
       "path": "ui/assets/remoteEntry.js",
-      "sha256": "d2391e1be298211e2d78cd3144153c95483a4a99a03c67f0509693a155be895d",
+      "sha256": "0467ff4a3a9403ab98947b1e0260bcd3ac04df3bd35c6d5c9855499ab0e1a28b",
       "size": 23716,
       "content_type": "application/javascript"
     },
     {
       "path": "ui/assets/style.css",
-      "sha256": "4f1cf659437777dd108578e33bd0abdcf076559d968eea4edd3ea684dd0e3fe5",
-      "size": 2533,
+      "sha256": "f970e45245054ba81d5e267062a9a358e552b463fb3359e9a46caa68f6454188",
+      "size": 17125,
       "content_type": "text/css"
     },
     {
-      "path": "ui/assets/virtual-entry-Wik3ErgG.js",
-      "sha256": "4688fa6aa950548fa03ac53d9370750bceb549efd07077f051d20e23ea6f5bba",
+      "path": "ui/assets/virtual-entry-DZgYc0ZM.js",
+      "sha256": "f441f42849d6e1a75184bfb609fdddd8ae9a42c8fa42b38f5c881822eeacabff",
       "size": 1284,
       "content_type": "application/javascript"
     },
