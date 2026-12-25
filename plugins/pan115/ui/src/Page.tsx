@@ -1,6 +1,6 @@
 import "./style.css";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { PluginSurfaceProps } from "@crawler-media/plugin-ui-sdk";
 import { ActionBar, Card, StatBadge, StatusPill } from "@crawler-media/plugin-ui-kit";
 
@@ -53,6 +53,7 @@ import {
   setManualCookie,
   startCookieQr,
   startOpenQr,
+  updateConfig,
 } from "./api";
 
 type TabId = "auth" | "cloud" | "share" | "uploads" | "events";
@@ -69,6 +70,8 @@ export default function Pan115Page({ host }: PluginSurfaceProps) {
   const [cookieQr, setCookieQr] = useState<CookieQrSession | null>(null);
   const [cookieQrMsg, setCookieQrMsg] = useState("");
   const [manualCookie, setManualCookieInput] = useState("");
+  const [openAppIdInput, setOpenAppIdInput] = useState("");
+  const openAppIdLoadedRef = useRef(false);
   const [openQr, setOpenQr] = useState<OpenQrSession | null>(null);
   const [openQrMsg, setOpenQrMsg] = useState("");
 
@@ -120,6 +123,10 @@ export default function Pan115Page({ host }: PluginSurfaceProps) {
     try {
       const data = await fetchOverview(host);
       setOverview(data);
+      if (!openAppIdLoadedRef.current) {
+        openAppIdLoadedRef.current = true;
+        setOpenAppIdInput(data.config.open_app_id ?? "");
+      }
       if (!strmOutputDir && data.writable_dirs.length > 0) {
         setStrmOutputDir(data.writable_dirs[0]);
       }
@@ -193,36 +200,58 @@ export default function Pan115Page({ host }: PluginSurfaceProps) {
     void loadTabData(tab);
   }, [tab, loadTabData]);
 
-  // Cookie QR actions
+  // Cookie QR actions + auto polling
   const handleStartCookieQr = async () => {
     setError(null);
     setCookieQrMsg("正在获取二维码...");
     try {
       const session = await startCookieQr(host, qrApp);
       setCookieQr(session);
-      setCookieQrMsg("请使用 115 App 扫码确认");
+      setCookieQrMsg("等待扫码...");
     } catch (err) {
       setError((err as Error).message || "启动扫码失败");
     }
   };
 
-  const handleCheckCookieQr = async () => {
+  useEffect(() => {
     if (!cookieQr) return;
-    try {
-      const st = await pollCookieQr(host, cookieQr.uid, cookieQr.time, cookieQr.sign);
-      if (st.status === 2) {
-        await exchangeCookieQr(host, cookieQr.uid, cookieQr.app);
-        setCookieQr(null);
-        setCookieQrMsg("");
-        setNotice("Cookie 扫码授权成功");
-        await loadOverview();
-      } else {
-        setCookieQrMsg(st.msg || `状态码: ${st.status}`);
+    let cancelled = false;
+    const sleep = (ms: number) => new Promise((r) => window.setTimeout(r, ms));
+    const loop = async () => {
+      while (!cancelled) {
+        try {
+          const st = await pollCookieQr(host, cookieQr.uid, cookieQr.time, cookieQr.sign);
+          if (cancelled) return;
+          if (st.status === 2) {
+            setCookieQrMsg("已确认，正在换取 Cookie...");
+            await exchangeCookieQr(host, cookieQr.uid, cookieQr.app);
+            if (cancelled) return;
+            setCookieQr(null);
+            setCookieQrMsg("");
+            setNotice("Cookie 扫码授权成功");
+            await loadOverview();
+            return;
+          }
+          if (st.status === 1) {
+            setCookieQrMsg("已扫码，请在手机 115 App 确认登录");
+          } else if (st.status === -1 || st.status === -2) {
+            setCookieQrMsg("二维码已过期或已取消，请重新获取");
+            return;
+          } else {
+            setCookieQrMsg(st.msg || "等待扫码...");
+          }
+        } catch (err) {
+          if (cancelled) return;
+          setCookieQrMsg((err as Error).message || "轮询状态失败，重试中...");
+        }
+        await sleep(1200);
       }
-    } catch (err) {
-      setError((err as Error).message || "检查扫码状态失败");
-    }
-  };
+    };
+    void loop();
+    return () => {
+      cancelled = true;
+    };
+  }, [cookieQr, host, loadOverview]);
 
   const handleSaveManualCookie = async () => {
     if (!manualCookie.trim()) return;
@@ -237,36 +266,80 @@ export default function Pan115Page({ host }: PluginSurfaceProps) {
     }
   };
 
-  // Open API QR actions
+  // Open API App ID + PKCE QR actions + auto polling
+  const handleSaveOpenAppId = async () => {
+    const trimmed = openAppIdInput.trim();
+    if (!trimmed) {
+      setError("请先填写 115 Open API 的 Client ID (App ID)");
+      return;
+    }
+    setError(null);
+    try {
+      await updateConfig(host, { open_app_id: trimmed });
+      setNotice("Open API App ID 已保存");
+      await loadOverview();
+    } catch (err) {
+      setError((err as Error).message || "保存 App ID 失败");
+    }
+  };
+
   const handleStartOpenQr = async () => {
+    const trimmed = openAppIdInput.trim();
+    if (!trimmed) {
+      setError("请先填写 115 Open API 的 Client ID (App ID)");
+      return;
+    }
     setError(null);
     setOpenQrMsg("正在发起 PKCE 扫码...");
     try {
-      const session = await startOpenQr(host);
+      const session = await startOpenQr(host, trimmed);
       setOpenQr(session);
-      setOpenQrMsg("请扫码授权 Open API");
+      setOpenQrMsg("等待扫码...");
+      await loadOverview();
     } catch (err) {
       setError((err as Error).message || "发起 Open API 扫码失败");
     }
   };
 
-  const handleCheckOpenQr = async () => {
+  useEffect(() => {
     if (!openQr) return;
-    try {
-      const st = await pollOpenQr(host, openQr.uid, openQr.time, openQr.sign);
-      if (st.status === 2) {
-        await exchangeOpenQr(host, openQr.uid);
-        setOpenQr(null);
-        setOpenQrMsg("");
-        setNotice("Open API 授权成功");
-        await loadOverview();
-      } else {
-        setOpenQrMsg(st.msg || `状态码: ${st.status}`);
+    let cancelled = false;
+    const sleep = (ms: number) => new Promise((r) => window.setTimeout(r, ms));
+    const loop = async () => {
+      while (!cancelled) {
+        try {
+          const st = await pollOpenQr(host, openQr.uid, openQr.time, openQr.sign);
+          if (cancelled) return;
+          if (st.status === 2) {
+            setOpenQrMsg("已确认，正在换取 Token...");
+            await exchangeOpenQr(host, openQr.uid);
+            if (cancelled) return;
+            setOpenQr(null);
+            setOpenQrMsg("");
+            setNotice("Open API 扫码授权成功");
+            await loadOverview();
+            return;
+          }
+          if (st.status === 1) {
+            setOpenQrMsg("已扫码，请在手机 115 App 确认授权");
+          } else if (st.status === -1 || st.status === -2) {
+            setOpenQrMsg("二维码已过期或已取消，请重新获取");
+            return;
+          } else {
+            setOpenQrMsg(st.msg || "等待扫码...");
+          }
+        } catch (err) {
+          if (cancelled) return;
+          setOpenQrMsg((err as Error).message || "轮询状态失败，重试中...");
+        }
+        await sleep(1200);
       }
-    } catch (err) {
-      setError((err as Error).message || "查询 Open API 扫码失败");
-    }
-  };
+    };
+    void loop();
+    return () => {
+      cancelled = true;
+    };
+  }, [openQr, host, loadOverview]);
 
   const handleRefreshOpen = async () => {
     setError(null);
@@ -535,10 +608,17 @@ export default function Pan115Page({ host }: PluginSurfaceProps) {
                 <div className="cm-p115-qr-box">
                   <img className="cm-p115-qr-img" src={cookieQr.qrcode_url} alt="115 Cookie QR" />
                   <div className="cm-p115-row">
-                    <button type="button" className="cm-p115-btn" onClick={() => void handleCheckCookieQr()}>
-                      我已扫码确认
-                    </button>
                     <span className="cm-p115-muted">{cookieQrMsg}</span>
+                    <button
+                      type="button"
+                      className="cm-p115-btn"
+                      onClick={() => {
+                        setCookieQr(null);
+                        setCookieQrMsg("");
+                      }}
+                    >
+                      取消
+                    </button>
                   </div>
                 </div>
               ) : null}
@@ -573,12 +653,30 @@ export default function Pan115Page({ host }: PluginSurfaceProps) {
             }
           >
             <div className="cm-p115-stack">
-              <div className="cm-p115-muted">
-                App ID: {overview?.config.open_app_id ?? "100197296"}
-                {overview?.config.open_token_expires_at
-                  ? ` · 过期时间: ${formatTs(overview.config.open_token_expires_at)}`
-                  : ""}
-              </div>
+              <label className="cm-p115-field">
+                <span>Client ID (App ID)</span>
+                <div className="cm-p115-row">
+                  <input
+                    className="cm-p115-input"
+                    style={{ flex: 1, minWidth: 160 }}
+                    value={openAppIdInput}
+                    onChange={(e) => setOpenAppIdInput(e.target.value)}
+                    placeholder="请输入 115 开放平台 App ID"
+                  />
+                  <button
+                    type="button"
+                    className="cm-p115-btn"
+                    onClick={() => void handleSaveOpenAppId()}
+                  >
+                    保存 App ID
+                  </button>
+                </div>
+              </label>
+              {overview?.config.open_token_expires_at ? (
+                <div className="cm-p115-muted">
+                  Token 过期时间: {formatTs(overview.config.open_token_expires_at)}
+                </div>
+              ) : null}
               <div className="cm-p115-row">
                 <button
                   type="button"
@@ -598,14 +696,25 @@ export default function Pan115Page({ host }: PluginSurfaceProps) {
               </div>
               {openQr ? (
                 <div className="cm-p115-qr-box">
-                  <div className="cm-p115-mono" style={{ wordBreak: "break-all" }}>
-                    扫码内容: {openQr.qrcode || openQr.uid}
-                  </div>
+                  {openQr.qrcode_url ? (
+                    <img className="cm-p115-qr-img" src={openQr.qrcode_url} alt="115 Open API QR" />
+                  ) : (
+                    <div className="cm-p115-mono" style={{ wordBreak: "break-all" }}>
+                      扫码内容: {openQr.qrcode || openQr.uid}
+                    </div>
+                  )}
                   <div className="cm-p115-row">
-                    <button type="button" className="cm-p115-btn" onClick={() => void handleCheckOpenQr()}>
-                      确认授权并换取 Token
-                    </button>
                     <span className="cm-p115-muted">{openQrMsg}</span>
+                    <button
+                      type="button"
+                      className="cm-p115-btn"
+                      onClick={() => {
+                        setOpenQr(null);
+                        setOpenQrMsg("");
+                      }}
+                    >
+                      取消
+                    </button>
                   </div>
                 </div>
               ) : null}

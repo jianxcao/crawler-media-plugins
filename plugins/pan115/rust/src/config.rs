@@ -340,7 +340,7 @@ fn default_qr_app() -> String {
     "android".into()
 }
 fn default_open_app_id() -> String {
-    "100197296".into()
+    String::new()
 }
 fn default_target_dir() -> String {
     "/media".into()

@@ -302,8 +302,59 @@ async fn cookie_set(State(state): State<AppState>, Json(req): Json<CookieSetReq>
     Ok(Json(serde_json::json!({ "ok": true, "capabilities": caps })))
 }
 
-async fn open_qr_start(State(state): State<AppState>) -> ApiResult {
-    let app_id = state.config.read().await.open_api.app_id.clone();
+#[derive(Deserialize, Default)]
+struct OpenQrStartReq {
+    #[serde(default)]
+    app_id: String,
+}
+
+fn render_qr_svg_data_url(content: &str) -> Option<String> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let code = qrcode::QrCode::new(trimmed.as_bytes()).ok()?;
+    let svg = code
+        .render::<qrcode::render::svg::Color>()
+        .min_dimensions(220, 220)
+        .dark_color(qrcode::render::svg::Color("#000000"))
+        .light_color(qrcode::render::svg::Color("#ffffff"))
+        .build();
+    Some(format!(
+        "data:image/svg+xml;base64,{}",
+        STANDARD.encode(svg.as_bytes())
+    ))
+}
+
+async fn open_qr_start(
+    State(state): State<AppState>,
+    body: Option<Json<OpenQrStartReq>>,
+) -> ApiResult {
+    let req_app_id = body
+        .map(|Json(r)| r.app_id.trim().to_string())
+        .unwrap_or_default();
+    let stored_app_id = state.config.read().await.open_api.app_id.trim().to_string();
+    let app_id = if !req_app_id.is_empty() {
+        req_app_id
+    } else {
+        stored_app_id.clone()
+    };
+    if app_id.is_empty() {
+        return Err(err_json(
+            StatusCode::BAD_REQUEST,
+            "请先填写 115 Open API 的 Client ID (App ID)",
+        ));
+    }
+    if app_id != stored_app_id {
+        let mut next = state.config.read().await.clone();
+        next.open_api.app_id = app_id.clone();
+        state
+            .save_and_reload_config(next)
+            .await
+            .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    }
+
     let tmp = OpenApiDriver::new(
         state.driver.client.clone(),
         app_id,
@@ -323,11 +374,13 @@ async fn open_qr_start(State(state): State<AppState>) -> ApiResult {
         .write()
         .await
         .insert(session.uid.clone(), session.verifier.clone());
+    let qrcode_url = render_qr_svg_data_url(&session.qrcode).unwrap_or_default();
     Ok(Json(serde_json::json!({
         "uid": session.uid,
         "time": session.time,
         "sign": session.sign,
         "qrcode": session.qrcode,
+        "qrcode_url": qrcode_url,
     })))
 }
 

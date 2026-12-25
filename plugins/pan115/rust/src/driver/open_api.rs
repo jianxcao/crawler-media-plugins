@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use rand::RngCore;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -107,10 +107,10 @@ impl OpenApiDriver {
     }
 
     pub async fn start_pkce_qr(&self) -> Result<OpenQrSession, DriverError> {
-        let mut raw = [0u8; 48];
+        let mut raw = [0u8; 32];
         rand::thread_rng().fill_bytes(&mut raw);
-        let verifier = URL_SAFE_NO_PAD.encode(raw);
-        let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+        let verifier = hex::encode(raw);
+        let challenge = generate_code_challenge(&verifier);
         let url = format!("{}/open/authDeviceCode", self.endpoints.passport_base);
         let json: serde_json::Value = self
             .client
@@ -147,16 +147,21 @@ impl OpenApiDriver {
 
     pub async fn poll_qr_status(&self, uid: &str, time: i64, sign: &str) -> Result<(i32, String), DriverError> {
         let url = format!("{}/get/status/", self.endpoints.qrcode_base);
-        let json: serde_json::Value = self
+        let resp = match self
             .client
             .get(url)
             .query(&[("uid", uid), ("time", &time.to_string()), ("sign", sign)])
             .timeout(Duration::from_secs(12))
             .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
+            .await
+        {
+            Ok(r) => r,
+            Err(e) if e.is_timeout() => {
+                return Ok((0, "等待扫码中".into()));
+            }
+            Err(e) => return Err(DriverError::Http(e)),
+        };
+        let json: serde_json::Value = resp.error_for_status()?.json().await?;
         let status = json.pointer("/data/status").map(json_val_to_i64).unwrap_or(0) as i32;
         let msg = json
             .pointer("/data/msg")
@@ -777,5 +782,23 @@ impl OpenApiDriver {
             access_key_secret: d.get("AccessKeySecret").map(json_val_to_string).unwrap_or_default(),
             security_token: d.get("SecurityToken").map(json_val_to_string).unwrap_or_default(),
         })
+    }
+}
+
+/// Match `pan-302/drivers/115_open/utils.go::GenerateCodeChallenge`: standard Base64(SHA-256(verifier)).
+pub fn generate_code_challenge(verifier: &str) -> String {
+    STANDARD.encode(Sha256::digest(verifier.as_bytes()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn code_challenge_uses_standard_base64_sha256() {
+        let verifier = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let expected = STANDARD.encode(Sha256::digest(verifier.as_bytes()));
+        assert_eq!(generate_code_challenge(verifier), expected);
+        assert!(expected.ends_with('='));
     }
 }

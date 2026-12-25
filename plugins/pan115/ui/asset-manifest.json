@@ -8,26 +8,26 @@
       "content_type": "application/javascript"
     },
     {
-      "path": "ui/assets/api-BhqmZOrC.js",
-      "sha256": "95b9741daa8aacbcffe277a130b70d5bb0dc71972266310b2a3d647889cc1ff5",
-      "size": 9542,
+      "path": "ui/assets/api-DH7P6bo9.js",
+      "sha256": "7bcb882bf02a05a6f5f0621b9f371f08be8ea039f6ac83a6c28394008a342ee4",
+      "size": 9579,
       "content_type": "application/javascript"
     },
     {
-      "path": "ui/assets/App-7WgLvPP-.js",
-      "sha256": "baab0536cd4b5433948f88b145571b341bace48cc9951bb61597fd3b5e754924",
+      "path": "ui/assets/App-ChsAyoBD.js",
+      "sha256": "05c83ebc34e4ca6975c2f12bd8b1535567df9fe92b17a63e4b09c6b5617399a8",
       "size": 127,
       "content_type": "application/javascript"
     },
     {
-      "path": "ui/assets/Config-BLDChRLC.js",
-      "sha256": "5ab795f75f8a6ae097fe5186ea8c3ae11ac5b7374b7d70b3356cc5fa81e9ebcf",
-      "size": 10123,
+      "path": "ui/assets/Config-BcUjX3vF.js",
+      "sha256": "b71e7e0f5402eff428ffc1fd9cad10e3b48c79b46561ebeeb6399356fe1f5082",
+      "size": 10416,
       "content_type": "application/javascript"
     },
     {
-      "path": "ui/assets/Dashboard-CPaorIyV.js",
-      "sha256": "baaf2ad18a0807ed8c1a20eabefbd8bef2c26be5bceb2b9976530119a7c3ddfd",
+      "path": "ui/assets/Dashboard-CuNo8w98.js",
+      "sha256": "b2800e3ff7495afbfe63df668864d9a0c84976ea75ae63fc906d7f84494fd2f1",
       "size": 1528,
       "content_type": "application/javascript"
     },
@@ -56,9 +56,9 @@
       "content_type": "application/javascript"
     },
     {
-      "path": "ui/assets/Page-CXyLY_9z.js",
-      "sha256": "92873eb065b428218759bc415dbebe18a8e0b5d999161c74750d96e32f723ce7",
-      "size": 22612,
+      "path": "ui/assets/Page-f4tw0use.js",
+      "sha256": "b31dffc161ad80055e95221f23e7d1480e0bc29fbe37d191be45f5a9ac5f9f9f",
+      "size": 24214,
       "content_type": "application/javascript"
     },
     {
@@ -69,7 +69,7 @@
     },
     {
       "path": "ui/assets/remoteEntry.js",
-      "sha256": "833591cf7921cd691315730f6095cc9badea2c398302d9db5b62e134f23b5182",
+      "sha256": "d2391e1be298211e2d78cd3144153c95483a4a99a03c67f0509693a155be895d",
       "size": 23716,
       "content_type": "application/javascript"
     },

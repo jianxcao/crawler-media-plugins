@@ -225,6 +225,7 @@ export interface OpenQrSession {
   time: number;
   sign: string;
   qrcode: string;
+  qrcode_url: string;
 }
 
 async function req<T>(
@@ -285,8 +286,11 @@ export function setManualCookie(
   return req(host, "/admin/auth/cookie/set", { method: "POST", body: { cookie } });
 }
 
-export function startOpenQr(host: PluginHostSDK): Promise<OpenQrSession> {
-  return req(host, "/admin/auth/open/qr/start", { method: "POST", body: {} });
+export function startOpenQr(host: PluginHostSDK, appId?: string): Promise<OpenQrSession> {
+  return req(host, "/admin/auth/open/qr/start", {
+    method: "POST",
+    body: appId ? { app_id: appId } : {},
+  });
 }
 
 export function pollOpenQr(

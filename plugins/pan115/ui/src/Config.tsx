@@ -16,6 +16,7 @@ import {
 
 export default function Pan115Config({ host }: PluginSurfaceProps) {
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
+  const [openAppId, setOpenAppId] = useState("");
   const [publicBaseUrl, setPublicBaseUrl] = useState("");
   const [playMode, setPlayMode] = useState<PlayMode>("redirect");
   const [cacheTtl, setCacheTtl] = useState(600);
@@ -43,6 +44,7 @@ export default function Pan115Config({ host }: PluginSurfaceProps) {
     try {
       const data = await fetchOverview(host);
       setOverview(data);
+      setOpenAppId(data.config.open_app_id ?? "");
       setPublicBaseUrl(data.config.strm.public_base_url);
       setPlayMode(data.config.strm.play_mode);
       setCacheTtl(data.config.strm.link_cache_ttl_secs);
@@ -80,6 +82,7 @@ export default function Pan115Config({ host }: PluginSurfaceProps) {
         .map((s) => s.trim())
         .filter(Boolean);
       await updateConfig(host, {
+        open_app_id: openAppId.trim(),
         public_base_url: publicBaseUrl.trim(),
         play_mode: playMode,
         link_cache_ttl_secs: Number(cacheTtl) || 600,
@@ -169,6 +172,15 @@ export default function Pan115Config({ host }: PluginSurfaceProps) {
         }
       >
         <div className="cm-p115-two-col">
+          <label className="cm-p115-field">
+            <span>Open API Client ID (App ID)</span>
+            <input
+              className="cm-p115-input"
+              value={openAppId}
+              onChange={(e) => setOpenAppId(e.target.value)}
+              placeholder="请输入 115 开放平台 App ID"
+            />
+          </label>
           <label className="cm-p115-field">
             <span>宿主访问基地址（写入 .strm URL）</span>
             <input
