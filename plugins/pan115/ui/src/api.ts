@@ -1,6 +1,7 @@
 import type { Json, PluginHostSDK } from "@crawler-media/plugin-ui-sdk";
 
 export type PlayMode = "redirect" | "proxy";
+export type StrmSyncMode = "cache" | "api" | "db";
 
 export interface LibraryUploadRule {
   library_id: string;
@@ -8,6 +9,21 @@ export interface LibraryUploadRule {
   target_dir: string;
   delete_local: boolean;
   min_size_bytes: number;
+}
+
+export interface StrmScheduleRule {
+  id: string;
+  name: string;
+  enabled: boolean;
+  mode: StrmSyncMode;
+  cloud_cid: string;
+  cloud_dir: string;
+  output_dir: string;
+  library_id: string;
+  root_id: string;
+  prune_stale: boolean;
+  download_subtitles: boolean;
+  interval_minutes: number;
 }
 
 export interface CheckInConfig {
@@ -37,10 +53,15 @@ export interface Pan115ConfigSummary {
     play_mode: PlayMode;
     has_sign_secret: boolean;
     link_cache_ttl_secs: number;
+    dir_cache_ttl_secs: number;
     media_exts: string[];
     subtitle_exts: string[];
     delete_guard_ratio: number;
+    jump_dirs: string[];
+    download_subtitles: boolean;
+    skip_existing_strm: boolean;
   };
+  strm_schedules: StrmScheduleRule[];
   upload_rules: LibraryUploadRule[];
   checkin: CheckInConfig;
   life_events: LifeEventsConfig;
@@ -55,8 +76,19 @@ export interface CapabilitySummary {
   can_browse: boolean;
   can_checkin: boolean;
   can_life_events: boolean;
+  can_share: boolean;
+  can_offline: boolean;
   checkin_note: string;
   life_events_note: string;
+}
+
+export interface SpaceInfo {
+  total_bytes: number;
+  used_bytes: number;
+  remain_bytes: number;
+  user_name: string;
+  vip: boolean;
+  source: string;
 }
 
 export interface LibraryRootEntry {
@@ -105,6 +137,26 @@ export interface CloudEntry {
   sha1: string;
   pick_code: string;
   updated_at: number;
+}
+
+export interface CloudListResponse {
+  source: "cache" | "remote" | "db";
+  synced_at: number;
+  stale_ttl_secs?: number;
+  items: CloudEntry[];
+}
+
+export interface ShareFile {
+  file_id: string;
+  file_name: string;
+  file_size: number;
+  is_dir: boolean;
+}
+
+export interface OfflineTaskResult {
+  url: string;
+  ok: boolean;
+  message: string;
 }
 
 export interface UploadJobRecord {
@@ -263,17 +315,127 @@ export function listCloud(
   host: PluginHostSDK,
   cid: string,
   parentPath: string,
-  source: "api" | "db",
-): Promise<{ source: string; items: CloudEntry[] }> {
-  return req(host, "/admin/cloud/list", { query: { cid, parent_path: parentPath, source } });
+  options: { force?: boolean; source?: "db" } = {},
+): Promise<CloudListResponse> {
+  const query: Record<string, string> = { cid, parent_path: parentPath };
+  if (options.force) query.force = "true";
+  if (options.source) query.source = options.source;
+  return req(host, "/admin/cloud/list", { query });
 }
 
-export function createCloudDir(host: PluginHostSDK, path: string): Promise<{ ok: boolean; cid: string }> {
-  return req(host, "/admin/cloud/mkdir", { method: "POST", body: { path } });
+export function searchCloud(
+  host: PluginHostSDK,
+  q: string,
+  limit = 100,
+): Promise<{ items: CloudEntry[] }> {
+  return req(host, "/admin/cloud/search", { query: { q, limit: String(limit) } });
+}
+
+export interface PlayUrlResponse {
+  pick_code: string;
+  url: string;
+  redirect_url: string;
+  proxy_url: string;
+}
+
+export function fetchPlayUrl(host: PluginHostSDK, pickCode: string): Promise<PlayUrlResponse> {
+  return req(host, "/admin/cloud/play-url", { query: { pick_code: pickCode } });
+}
+
+export function createCloudDir(
+  host: PluginHostSDK,
+  path: string,
+  parentCid = "",
+): Promise<{ ok: boolean; cid: string }> {
+  return req(host, "/admin/cloud/mkdir", { method: "POST", body: { path, parent_cid: parentCid } });
+}
+
+export function renameCloud(
+  host: PluginHostSDK,
+  fileId: string,
+  newName: string,
+): Promise<{ ok: boolean }> {
+  return req(host, "/admin/cloud/rename", { method: "POST", body: { file_id: fileId, new_name: newName } });
+}
+
+export function moveCloud(
+  host: PluginHostSDK,
+  fileIds: string[],
+  toCid: string,
+  fromCid = "",
+): Promise<{ ok: boolean }> {
+  return req(host, "/admin/cloud/move", {
+    method: "POST",
+    body: { file_ids: fileIds, to_cid: toCid, from_cid: fromCid },
+  });
+}
+
+export function copyCloud(
+  host: PluginHostSDK,
+  fileIds: string[],
+  toCid: string,
+): Promise<{ ok: boolean }> {
+  return req(host, "/admin/cloud/copy", { method: "POST", body: { file_ids: fileIds, to_cid: toCid } });
+}
+
+export function deleteCloud(
+  host: PluginHostSDK,
+  fileIds: string[],
+  parentCid = "",
+): Promise<{ ok: boolean }> {
+  return req(host, "/admin/cloud/delete", {
+    method: "POST",
+    body: { file_ids: fileIds, parent_cid: parentCid },
+  });
+}
+
+export function fetchCloudSpace(host: PluginHostSDK): Promise<SpaceInfo> {
+  return req(host, "/admin/cloud/space");
 }
 
 export function clearLinkCache(host: PluginHostSDK): Promise<{ ok: boolean }> {
   return req(host, "/admin/cloud/refresh-cache", { method: "POST", body: {} });
+}
+
+export function invalidateCloudCache(
+  host: PluginHostSDK,
+  options: { cid?: string; clear_all?: boolean } = {},
+): Promise<{ ok: boolean }> {
+  return req(host, "/admin/cloud/cache/invalidate", { method: "POST", body: options });
+}
+
+export function listShare(
+  host: PluginHostSDK,
+  shareUrl: string,
+  parentCid = "",
+): Promise<{ items: ShareFile[] }> {
+  return req(host, "/admin/share/list", {
+    method: "POST",
+    body: { share_url: shareUrl, parent_cid: parentCid },
+  });
+}
+
+export function saveShare(
+  host: PluginHostSDK,
+  shareUrl: string,
+  targetCid: string,
+  fileIds: string[],
+): Promise<{ ok: boolean; saved: number }> {
+  return req(host, "/admin/share/save", {
+    method: "POST",
+    body: { share_url: shareUrl, target_cid: targetCid, file_ids: fileIds },
+  });
+}
+
+export function addOfflineUrls(
+  host: PluginHostSDK,
+  targetCid: string,
+  urls: string[],
+): Promise<{ ok: boolean; results: OfflineTaskResult[] }> {
+  return req(host, "/admin/offline/add", {
+    method: "POST",
+    body: { target_cid: targetCid, urls },
+  });
 }
 
 export function fetchUploads(host: PluginHostSDK): Promise<{ items: UploadJobRecord[] }> {
@@ -287,12 +449,15 @@ export function fetchStrmTasks(host: PluginHostSDK): Promise<{ items: StrmTaskRe
 export function generateStrm(
   host: PluginHostSDK,
   body: {
-    mode: "api" | "db";
+    mode: StrmSyncMode;
     cloud_cid: string;
     cloud_dir: string;
     output_dir: string;
     library_id?: string;
     prune_stale: boolean;
+    jump_dirs?: string[];
+    download_subtitles?: boolean;
+    skip_existing_strm?: boolean;
   },
 ): Promise<StrmTaskRecord> {
   return req(host, "/admin/strm/generate", { method: "POST", body });
@@ -340,7 +505,7 @@ export function pollLifeEvents(
 
 export function formatBytes(bytes: number): string {
   if (!bytes || bytes <= 0) return "0 B";
-  const units = ["B", "KB", "MB", "GB", "TB"];
+  const units = ["B", "KB", "MB", "GB", "TB", "PB"];
   let val = bytes;
   let i = 0;
   while (val >= 1024 && i < units.length - 1) {

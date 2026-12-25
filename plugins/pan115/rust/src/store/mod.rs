@@ -3,7 +3,7 @@
 pub mod catalog_db;
 pub mod state_db;
 
-pub use catalog_db::{CatalogDb, CloudEntry};
+pub use catalog_db::{CatalogDb, CloudEntry, DirSyncState};
 pub use state_db::{
     CheckInRecord, LifeEventItem, PendingActionRecord, StateDb, StrmTaskRecord, UploadJobRecord,
 };

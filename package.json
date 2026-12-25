@@ -8,6 +8,7 @@
   },
   "scripts": {
     "build:ui": "node scripts/build-all.mjs --ui-only",
+    "dev:pan115": "bash plugins/pan115/dev-standalone.sh",
     "test": "node --test scripts/*.test.mjs"
   },
   "dependencies": {

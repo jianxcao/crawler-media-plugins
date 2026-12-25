@@ -12,9 +12,10 @@ use sha2::{Digest, Sha256};
 use tokio::sync::{Mutex, RwLock};
 
 use super::oss::{OssCredentials, OssUploadParams, upload_simple_or_multipart};
+use super::rate_limit::HostRateLimiter;
 use super::{
-    CloudObject, DownloadLink, DriverError, UploadOutcome, hash_file_range_sha1, hash_file_sha1,
-    json_state_ok, json_val_to_i64, json_val_to_string,
+    CloudObject, DownloadLink, DriverError, SpaceInfo, UploadOutcome, hash_file_range_sha1,
+    hash_file_sha1, json_state_ok, json_val_to_i64, json_val_to_string,
 };
 
 const TOKEN_REFRESH_SKEW_SECS: i64 = 300;
@@ -63,6 +64,7 @@ pub struct OpenApiDriver {
     /// Serializes `refresh_token` rotation so concurrent callers never invalidate the 1-year token.
     refresh_lock: Arc<Mutex<()>>,
     on_refreshed: Option<TokenRefreshedCallback>,
+    rate_limiter: Option<Arc<HostRateLimiter>>,
 }
 
 impl OpenApiDriver {
@@ -89,6 +91,18 @@ impl OpenApiDriver {
             tokens: Arc::new(RwLock::new(tokens)),
             refresh_lock: Arc::new(Mutex::new(())),
             on_refreshed,
+            rate_limiter: None,
+        }
+    }
+
+    pub fn with_rate_limiter(mut self, limiter: Arc<HostRateLimiter>) -> Self {
+        self.rate_limiter = Some(limiter);
+        self
+    }
+
+    async fn pace(&self, url: &str) {
+        if let Some(limiter) = &self.rate_limiter {
+            limiter.wait_for_url(url).await;
         }
     }
 
@@ -268,6 +282,7 @@ impl OpenApiDriver {
         let mut offset = 0usize;
         let limit = 1000usize;
         loop {
+            self.pace(&url).await;
             let json: serde_json::Value = self
                 .client
                 .get(&url)
@@ -397,6 +412,7 @@ impl OpenApiDriver {
         }
         let token = self.ensure_access_token().await?;
         let url = format!("{}/open/ufile/delete", self.endpoints.proapi_base);
+        self.pace(&url).await;
         let joined = file_ids.join(",");
         let json: serde_json::Value = self
             .client
@@ -417,6 +433,128 @@ impl OpenApiDriver {
         Ok(())
     }
 
+    pub async fn move_files(&self, to_cid: &str, file_ids: &[String]) -> Result<(), DriverError> {
+        if file_ids.is_empty() {
+            return Ok(());
+        }
+        let pid = if to_cid.trim().is_empty() { "0" } else { to_cid.trim() };
+        let token = self.ensure_access_token().await?;
+        let url = format!("{}/open/ufile/move", self.endpoints.proapi_base);
+        self.pace(&url).await;
+        let joined = file_ids.join(",");
+        let json: serde_json::Value = self
+            .client
+            .post(&url)
+            .bearer_auth(&token)
+            .form(&[("to_cid", pid), ("file_ids", joined.as_str())])
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        if !json.get("state").is_some_and(json_state_ok) {
+            return Err(DriverError::Api {
+                code: json.get("code").map(json_val_to_i64).unwrap_or(-1),
+                message: json
+                    .get("message")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("open move failed")
+                    .to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    pub async fn copy_files(&self, to_cid: &str, file_ids: &[String]) -> Result<(), DriverError> {
+        if file_ids.is_empty() {
+            return Ok(());
+        }
+        let pid = if to_cid.trim().is_empty() { "0" } else { to_cid.trim() };
+        let token = self.ensure_access_token().await?;
+        let url = format!("{}/open/ufile/copy", self.endpoints.proapi_base);
+        self.pace(&url).await;
+        let joined = file_ids.join(",");
+        let json: serde_json::Value = self
+            .client
+            .post(&url)
+            .bearer_auth(&token)
+            .form(&[("pid", pid), ("file_id", joined.as_str())])
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        if !json.get("state").is_some_and(json_state_ok) {
+            return Err(DriverError::Api {
+                code: json.get("code").map(json_val_to_i64).unwrap_or(-1),
+                message: json
+                    .get("message")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("open copy failed")
+                    .to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    pub async fn space_info(&self) -> Result<SpaceInfo, DriverError> {
+        let token = self.ensure_access_token().await?;
+        let url = format!("{}/open/user/info", self.endpoints.proapi_base);
+        self.pace(&url).await;
+        let json: serde_json::Value = self
+            .client
+            .get(&url)
+            .bearer_auth(&token)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        if !json.get("state").is_some_and(json_state_ok) {
+            return Err(DriverError::Api {
+                code: json.get("code").map(json_val_to_i64).unwrap_or(-1),
+                message: json
+                    .get("message")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("open user/info failed")
+                    .to_string(),
+            });
+        }
+        let d = &json["data"];
+        let total = d
+            .pointer("/rt_space_info/all_total/size")
+            .map(json_val_to_i64)
+            .unwrap_or(0)
+            .max(0) as u64;
+        let used = d
+            .pointer("/rt_space_info/all_use/size")
+            .map(json_val_to_i64)
+            .unwrap_or(0)
+            .max(0) as u64;
+        let remain = d
+            .pointer("/rt_space_info/all_remain/size")
+            .map(json_val_to_i64)
+            .unwrap_or_else(|| (total.saturating_sub(used)) as i64)
+            .max(0) as u64;
+        let user_name = d
+            .get("user_name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let vip = d
+            .pointer("/vip_info/level_name")
+            .and_then(|v| v.as_str())
+            .is_some_and(|s| !s.trim().is_empty());
+        Ok(SpaceInfo {
+            total_bytes: total,
+            used_bytes: used,
+            remain_bytes: remain,
+            user_name,
+            vip,
+            source: "open_api".into(),
+        })
+    }
+
     pub async fn download_url_with_ua(
         &self,
         pick_code: &str,
@@ -424,6 +562,7 @@ impl OpenApiDriver {
     ) -> Result<DownloadLink, DriverError> {
         let token = self.ensure_access_token().await?;
         let url = format!("{}/open/ufile/downurl", self.endpoints.proapi_base);
+        self.pace(&url).await;
         let json: serde_json::Value = self
             .client
             .post(url)

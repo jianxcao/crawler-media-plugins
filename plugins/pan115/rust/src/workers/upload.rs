@@ -7,8 +7,9 @@ use std::time::{Duration, Instant};
 use crawler_process_plugin_sdk::{PluginAction, ReplaceWithStrmAction, TransferCompletedEvent};
 use serde::Deserialize;
 
+use super::cache_dir::join_cloud_path;
 use super::{AppState, build_strm_url, now_ms};
-use crate::store::UploadJobRecord;
+use crate::store::{CloudEntry, UploadJobRecord};
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct ManualUploadRequest {
@@ -239,6 +240,20 @@ async fn run_upload_inner(
         .put_file(&parent_id, local_path, &file_name, &on_progress)
         .await
         .map_err(|e| format!("upload failed: {e}"))?;
+
+    let now = now_ms();
+    let _ = state.catalog_db.upsert_batch(&[CloudEntry {
+        file_id: outcome.file_id.clone(),
+        parent_id: parent_id.clone(),
+        name: outcome.name.clone(),
+        path: join_cloud_path(&target_dir, &outcome.name),
+        is_dir: false,
+        size: outcome.size,
+        sha1: outcome.sha1.clone(),
+        pick_code: outcome.pick_code.clone(),
+        updated_at: now,
+    }]);
+    state.dir_cache.mark_dir_dirty(&state.catalog_db, &parent_id);
 
     let cfg = state.config.read().await.clone();
     let strm_url = build_strm_url(

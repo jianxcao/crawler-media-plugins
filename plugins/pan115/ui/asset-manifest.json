@@ -8,27 +8,27 @@
       "content_type": "application/javascript"
     },
     {
-      "path": "ui/assets/api-CPKxHvZ9.js",
-      "sha256": "7e8bc2649eef57732a92b4528a57c6b8b9f83f656bf1b8b0bb3ee4f5efb7217c",
-      "size": 8361,
+      "path": "ui/assets/api-BhqmZOrC.js",
+      "sha256": "95b9741daa8aacbcffe277a130b70d5bb0dc71972266310b2a3d647889cc1ff5",
+      "size": 9542,
       "content_type": "application/javascript"
     },
     {
-      "path": "ui/assets/App-DiPw8uTy.js",
-      "sha256": "2baf5e369fcb88d92ce59be364d239a48c56e2907da739b1f50907c934cb657f",
+      "path": "ui/assets/App-7WgLvPP-.js",
+      "sha256": "baab0536cd4b5433948f88b145571b341bace48cc9951bb61597fd3b5e754924",
       "size": 127,
       "content_type": "application/javascript"
     },
     {
-      "path": "ui/assets/Config-BURSWsrp.js",
-      "sha256": "0d64efb1aef172887296c442e9dd0cdf26a497df1cbb7a1c34c0f5ea956c6a20",
-      "size": 6497,
+      "path": "ui/assets/Config-BLDChRLC.js",
+      "sha256": "5ab795f75f8a6ae097fe5186ea8c3ae11ac5b7374b7d70b3356cc5fa81e9ebcf",
+      "size": 10123,
       "content_type": "application/javascript"
     },
     {
-      "path": "ui/assets/Dashboard-CS9WMrH6.js",
-      "sha256": "c0b06700b73c9815d45c6551865b2b804eda3c7a1b1053ba515f5bc97ad87da4",
-      "size": 1266,
+      "path": "ui/assets/Dashboard-CPaorIyV.js",
+      "sha256": "baaf2ad18a0807ed8c1a20eabefbd8bef2c26be5bceb2b9976530119a7c3ddfd",
+      "size": 1528,
       "content_type": "application/javascript"
     },
     {
@@ -56,9 +56,9 @@
       "content_type": "application/javascript"
     },
     {
-      "path": "ui/assets/Page-MPiUOhZW.js",
-      "sha256": "3872a144418b048915f94010c781e15bcae14e54ba4af09193b598fe3436dd81",
-      "size": 14171,
+      "path": "ui/assets/Page-CXyLY_9z.js",
+      "sha256": "92873eb065b428218759bc415dbebe18a8e0b5d999161c74750d96e32f723ce7",
+      "size": 22612,
       "content_type": "application/javascript"
     },
     {
@@ -69,7 +69,7 @@
     },
     {
       "path": "ui/assets/remoteEntry.js",
-      "sha256": "0852f94b632484a819327b1bd1f1ee705ddc8b26b631d1f27c4b77eda8d8bff5",
+      "sha256": "833591cf7921cd691315730f6095cc9badea2c398302d9db5b62e134f23b5182",
       "size": 23716,
       "content_type": "application/javascript"
     },

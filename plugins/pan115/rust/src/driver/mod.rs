@@ -3,11 +3,23 @@
 pub mod cookie;
 pub mod open_api;
 pub mod oss;
+pub mod rate_limit;
 pub mod unified;
 
 use serde::{Deserialize, Serialize};
 
+pub use rate_limit::HostRateLimiter;
 pub use unified::{CapabilitySummary, LinkCache, UnifiedDriver};
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct SpaceInfo {
+    pub total_bytes: u64,
+    pub used_bytes: u64,
+    pub remain_bytes: u64,
+    pub user_name: String,
+    pub vip: bool,
+    pub source: String,
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CloudObject {

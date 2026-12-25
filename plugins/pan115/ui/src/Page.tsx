@@ -9,13 +9,20 @@ import {
   type CloudEntry,
   type CookieQrSession,
   type LifeEventItem,
+  type OfflineTaskResult,
   type OpenQrSession,
   type OverviewResponse,
+  type PlayUrlResponse,
   type QrAppOption,
+  type ShareFile,
+  type StrmSyncMode,
   type StrmTaskRecord,
   type UploadJobRecord,
+  addOfflineUrls,
   clearLinkCache,
+  copyCloud,
   createCloudDir,
+  deleteCloud,
   enableLifeEvents,
   exchangeCookieQr,
   exchangeOpenQr,
@@ -24,24 +31,31 @@ import {
   fetchLifeEventsList,
   fetchLifeEventsStatus,
   fetchOverview,
+  fetchPlayUrl,
   fetchStrmTasks,
   fetchUploads,
   formatBytes,
   formatTs,
   generateStrm,
+  invalidateCloudCache,
   lifeEventLabel,
   listCloud,
+  listShare,
+  moveCloud,
   pollCookieQr,
   pollLifeEvents,
   pollOpenQr,
   refreshOpenToken,
+  renameCloud,
   runCheckinNow,
+  saveShare,
+  searchCloud,
   setManualCookie,
   startCookieQr,
   startOpenQr,
 } from "./api";
 
-type TabId = "auth" | "cloud" | "uploads" | "events";
+type TabId = "auth" | "cloud" | "share" | "uploads" | "events";
 
 export default function Pan115Page({ host }: PluginSurfaceProps) {
   const [tab, setTab] = useState<TabId>("auth");
@@ -58,17 +72,34 @@ export default function Pan115Page({ host }: PluginSurfaceProps) {
   const [openQr, setOpenQr] = useState<OpenQrSession | null>(null);
   const [openQrMsg, setOpenQrMsg] = useState("");
 
-  // Cloud & STRM state
+  // Cloud & STRM state (DB-first by default)
   const [breadcrumbs, setBreadcrumbs] = useState<Array<{ cid: string; name: string; path: string }>>([
     { cid: "0", name: "根目录", path: "/" },
   ]);
-  const [cloudSource, setCloudSource] = useState<"api" | "db">("api");
+  const [cloudSourceLabel, setCloudSourceLabel] = useState<"cache" | "remote" | "db" | "">("");
+  const [cloudSyncedAt, setCloudSyncedAt] = useState(0);
   const [cloudItems, setCloudItems] = useState<CloudEntry[]>([]);
+  const [searchText, setSearchText] = useState("");
+  const [searchResults, setSearchResults] = useState<CloudEntry[] | null>(null);
+  const [playUrlInfo, setPlayUrlInfo] = useState<{ name: string; data: PlayUrlResponse } | null>(null);
   const [newDirName, setNewDirName] = useState("");
+  const [strmMode, setStrmMode] = useState<StrmSyncMode>("cache");
   const [strmOutputDir, setStrmOutputDir] = useState("");
   const [strmLibraryId, setStrmLibraryId] = useState("");
+  const [strmJumpDirs, setStrmJumpDirs] = useState("");
+  const [strmDownloadSubs, setStrmDownloadSubs] = useState(false);
+  const [strmSkipExisting, setStrmSkipExisting] = useState(true);
   const [strmPrune, setStrmPrune] = useState(false);
   const [strmTasks, setStrmTasks] = useState<StrmTaskRecord[]>([]);
+
+  // Share & offline state
+  const [shareUrl, setShareUrl] = useState("");
+  const [shareFiles, setShareFiles] = useState<ShareFile[]>([]);
+  const [selectedShareIds, setSelectedShareIds] = useState<string[]>([]);
+  const [shareTargetCid, setShareTargetCid] = useState("0");
+  const [offlineText, setOfflineText] = useState("");
+  const [offlineTargetCid, setOfflineTargetCid] = useState("0");
+  const [offlineResults, setOfflineResults] = useState<OfflineTaskResult[]>([]);
 
   // Uploads state
   const [uploads, setUploads] = useState<UploadJobRecord[]>([]);
@@ -101,11 +132,14 @@ export default function Pan115Page({ host }: PluginSurfaceProps) {
   }, [host, strmLibraryId, strmOutputDir]);
 
   const loadCloud = useCallback(
-    async (cid: string, dirPath: string, source: "api" | "db") => {
+    async (cid: string, dirPath: string, force = false) => {
       setError(null);
+      setSearchResults(null);
       try {
-        const res = await listCloud(host, cid, dirPath, source);
+        const res = await listCloud(host, cid, dirPath, { force });
         setCloudItems(res.items);
+        setCloudSourceLabel(res.source);
+        setCloudSyncedAt(res.synced_at);
       } catch (err) {
         setError((err as Error).message || "读取目录失败");
       }
@@ -123,7 +157,7 @@ export default function Pan115Page({ host }: PluginSurfaceProps) {
         } else if (active === "cloud") {
           const [tasksRes] = await Promise.all([
             fetchStrmTasks(host),
-            loadCloud(curDir.cid, curDir.path, cloudSource),
+            loadCloud(curDir.cid, curDir.path, false),
           ]);
           setStrmTasks(tasksRes.items);
         } else if (active === "uploads") {
@@ -148,7 +182,7 @@ export default function Pan115Page({ host }: PluginSurfaceProps) {
         setError((err as Error).message || "加载数据失败");
       }
     },
-    [cloudSource, curDir.cid, curDir.path, host, loadCloud],
+    [curDir.cid, curDir.path, host, loadCloud],
   );
 
   useEffect(() => {
@@ -245,17 +279,102 @@ export default function Pan115Page({ host }: PluginSurfaceProps) {
     }
   };
 
+  const handleSearch = async () => {
+    const q = searchText.trim();
+    if (!q) {
+      setSearchResults(null);
+      return;
+    }
+    setError(null);
+    try {
+      const res = await searchCloud(host, q, 100);
+      setSearchResults(res.items);
+    } catch (err) {
+      setError((err as Error).message || "本地缓存搜索失败");
+    }
+  };
+
   const handleMkdir = async () => {
     if (!newDirName.trim()) return;
     const fullPath =
       curDir.path === "/" ? `/${newDirName.trim()}` : `${curDir.path}/${newDirName.trim()}`;
     try {
-      await createCloudDir(host, fullPath);
+      await createCloudDir(host, fullPath, curDir.cid);
       setNewDirName("");
       setNotice(`已创建目录 ${fullPath}`);
-      await loadCloud(curDir.cid, curDir.path, "api");
+      await loadCloud(curDir.cid, curDir.path, true);
     } catch (err) {
       setError((err as Error).message || "创建目录失败");
+    }
+  };
+
+  const handleRename = async (item: CloudEntry) => {
+    const next = window.prompt("输入新名称：", item.name)?.trim();
+    if (!next || next === item.name) return;
+    setError(null);
+    try {
+      await renameCloud(host, item.file_id, next);
+      setNotice(`已重命名为 ${next}`);
+      await loadCloud(curDir.cid, curDir.path, false);
+    } catch (err) {
+      setError((err as Error).message || "重命名失败");
+    }
+  };
+
+  const handleMove = async (item: CloudEntry) => {
+    const toCid = window.prompt("输入目标目录 CID（根目录为 0）：", "0")?.trim();
+    if (!toCid) return;
+    setError(null);
+    try {
+      await moveCloud(host, [item.file_id], toCid, item.parent_id);
+      setNotice(`已移动 ${item.name} -> CID ${toCid}`);
+      await loadCloud(curDir.cid, curDir.path, true);
+    } catch (err) {
+      setError((err as Error).message || "移动失败");
+    }
+  };
+
+  const handleCopy = async (item: CloudEntry) => {
+    const toCid = window.prompt("输入复制目标目录 CID（根目录为 0）：", item.parent_id || "0")?.trim();
+    if (!toCid) return;
+    setError(null);
+    try {
+      await copyCloud(host, [item.file_id], toCid);
+      setNotice(`已复制 ${item.name} -> CID ${toCid}`);
+      if (toCid === curDir.cid) {
+        await loadCloud(curDir.cid, curDir.path, true);
+      }
+    } catch (err) {
+      setError((err as Error).message || "复制失败");
+    }
+  };
+
+  const handleDelete = async (item: CloudEntry) => {
+    if (!window.confirm(`确定删除 ${item.name} 吗？`)) return;
+    setError(null);
+    try {
+      await deleteCloud(host, [item.file_id], item.parent_id);
+      setNotice(`已删除 ${item.name}`);
+      await loadCloud(curDir.cid, curDir.path, true);
+    } catch (err) {
+      setError((err as Error).message || "删除失败");
+    }
+  };
+
+  const handleGetPlayUrl = async (item: CloudEntry) => {
+    if (!item.pick_code) return;
+    setError(null);
+    try {
+      const data = await fetchPlayUrl(host, item.pick_code);
+      setPlayUrlInfo({ name: item.name, data });
+      try {
+        await navigator.clipboard?.writeText(data.url);
+        setNotice(`已生成并复制播放链接：${item.name}`);
+      } catch {
+        setNotice(`已生成播放链接：${item.name}`);
+      }
+    } catch (err) {
+      setError((err as Error).message || "获取播放链接失败");
     }
   };
 
@@ -266,13 +385,20 @@ export default function Pan115Page({ host }: PluginSurfaceProps) {
     }
     setError(null);
     try {
+      const jumpDirs = strmJumpDirs
+        .split(/[,\n]/)
+        .map((s) => s.trim())
+        .filter(Boolean);
       const task = await generateStrm(host, {
-        mode: cloudSource,
+        mode: strmMode,
         cloud_cid: curDir.cid,
         cloud_dir: curDir.path,
         output_dir: strmOutputDir.trim(),
         library_id: strmLibraryId.trim() || undefined,
         prune_stale: strmPrune,
+        jump_dirs: jumpDirs.length > 0 ? jumpDirs : undefined,
+        download_subtitles: strmDownloadSubs,
+        skip_existing_strm: strmSkipExisting,
       });
       setNotice(`STRM 生成完成：写入 ${task.written_files}，删除 ${task.deleted_files}`);
       const tasksRes = await fetchStrmTasks(host);
@@ -281,6 +407,48 @@ export default function Pan115Page({ host }: PluginSurfaceProps) {
       setError((err as Error).message || "批量生成 STRM 失败");
     }
   };
+
+  const handleListShare = async () => {
+    if (!shareUrl.trim()) return;
+    setError(null);
+    try {
+      const res = await listShare(host, shareUrl.trim());
+      setShareFiles(res.items);
+      setSelectedShareIds(res.items.map((f) => f.file_id));
+      setNotice(`解析到 ${res.items.length} 个分享条目`);
+    } catch (err) {
+      setError((err as Error).message || "解析分享链接失败");
+    }
+  };
+
+  const handleSaveShare = async () => {
+    if (!shareUrl.trim()) return;
+    setError(null);
+    try {
+      const res = await saveShare(host, shareUrl.trim(), shareTargetCid.trim() || "0", selectedShareIds);
+      setNotice(`已转存 ${res.saved} 项到 CID ${shareTargetCid.trim() || "0"}`);
+    } catch (err) {
+      setError((err as Error).message || "转存分享失败");
+    }
+  };
+
+  const handleSubmitOffline = async () => {
+    const urls = offlineText
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (urls.length === 0) return;
+    setError(null);
+    try {
+      const res = await addOfflineUrls(host, offlineTargetCid.trim() || "0", urls);
+      setOfflineResults(res.results);
+      setNotice(`已提交 ${res.results.length} 条离线任务`);
+    } catch (err) {
+      setError((err as Error).message || "提交离线下载失败");
+    }
+  };
+
+  const displayedItems = searchResults ?? cloudItems;
 
   return (
     <div className="cm-p115-stack">
@@ -307,6 +475,7 @@ export default function Pan115Page({ host }: PluginSurfaceProps) {
           [
             ["auth", "账号与授权"],
             ["cloud", "云盘浏览与 STRM 生成"],
+            ["share", "分享转存与离线下载"],
             ["uploads", "上传队列与规则"],
             ["events", "每日签到与生活事件"],
           ] as Array<[TabId, string]>
@@ -327,7 +496,7 @@ export default function Pan115Page({ host }: PluginSurfaceProps) {
         <div className="cm-p115-two-col">
           <Card
             title="Cookie 通道"
-            description="支持所有能力（含每日积分签到与生活事件同步）"
+            description="支持所有能力（含分享转存、离线下载、每日积分签到与生活事件同步）"
             actions={
               <StatusPill
                 label={overview?.capabilities.has_cookie ? "已连接" : "未配置"}
@@ -354,7 +523,11 @@ export default function Pan115Page({ host }: PluginSurfaceProps) {
                     </option>
                   ))}
                 </select>
-                <button type="button" className="cm-p115-btn cm-p115-btn-primary" onClick={() => void handleStartCookieQr()}>
+                <button
+                  type="button"
+                  className="cm-p115-btn cm-p115-btn-primary"
+                  onClick={() => void handleStartCookieQr()}
+                >
                   扫码获取
                 </button>
               </div>
@@ -391,7 +564,7 @@ export default function Pan115Page({ host }: PluginSurfaceProps) {
 
           <Card
             title="Open API 通道"
-            description="官方 OAuth PKCE 授权；上传与直链解析优先使用 Open API，签到与生活事件仍需 Cookie"
+            description="官方 OAuth PKCE 授权；上传与直链解析优先使用 Open API，分享/签到/生活事件仍需 Cookie"
             actions={
               <StatusPill
                 label={overview?.capabilities.has_open_api ? "已授权" : "未配置"}
@@ -407,7 +580,11 @@ export default function Pan115Page({ host }: PluginSurfaceProps) {
                   : ""}
               </div>
               <div className="cm-p115-row">
-                <button type="button" className="cm-p115-btn cm-p115-btn-primary" onClick={() => void handleStartOpenQr()}>
+                <button
+                  type="button"
+                  className="cm-p115-btn cm-p115-btn-primary"
+                  onClick={() => void handleStartOpenQr()}
+                >
                   PKCE 扫码授权
                 </button>
                 <button
@@ -443,25 +620,39 @@ export default function Pan115Page({ host }: PluginSurfaceProps) {
       {tab === "cloud" ? (
         <div className="cm-p115-stack">
           <Card
-            title="云盘目录浏览"
-            description="支持实时 API 浏览（同步写入 pan115_catalog.db）或直接读取本地缓存"
+            title="云盘目录浏览（默认 DB 缓存优先）"
+            description="打开目录先读本地 pan115_catalog.db，未缓存或过期时自动回源 115；点击「刷新（强制回源）」可同步远端删除并更新缓存"
             actions={
               <div className="cm-p115-row">
-                <select
-                  className="cm-p115-select"
-                  style={{ width: 130 }}
-                  value={cloudSource}
-                  onChange={(e) => setCloudSource(e.target.value as "api" | "db")}
+                {cloudSourceLabel ? (
+                  <StatusPill
+                    label={
+                      cloudSourceLabel === "cache"
+                        ? `缓存命中 · ${formatTs(cloudSyncedAt)}`
+                        : cloudSourceLabel === "remote"
+                          ? `实时网盘 · ${formatTs(cloudSyncedAt)}`
+                          : "仅本地 DB"
+                    }
+                    tone={cloudSourceLabel === "cache" ? "info" : "ok"}
+                  />
+                ) : null}
+                <button
+                  type="button"
+                  className="cm-p115-btn cm-p115-btn-primary"
+                  onClick={() => void loadCloud(curDir.cid, curDir.path, true)}
                 >
-                  <option value="api">实时 API</option>
-                  <option value="db">本地 DB 缓存</option>
-                </select>
+                  刷新（强制回源）
+                </button>
                 <button
                   type="button"
                   className="cm-p115-btn"
-                  onClick={() => void loadCloud(curDir.cid, curDir.path, cloudSource)}
+                  onClick={() => {
+                    void invalidateCloudCache(host, { cid: curDir.cid }).then(() =>
+                      setNotice(`已失效目录 CID ${curDir.cid} 缓存`),
+                    );
+                  }}
                 >
-                  刷新
+                  清目录缓存
                 </button>
                 <button
                   type="button"
@@ -489,7 +680,7 @@ export default function Pan115Page({ host }: PluginSurfaceProps) {
                 ))}
                 <input
                   className="cm-p115-input"
-                  style={{ width: 160 }}
+                  style={{ width: 140 }}
                   value={newDirName}
                   onChange={(e) => setNewDirName(e.target.value)}
                   placeholder="新目录名"
@@ -497,7 +688,49 @@ export default function Pan115Page({ host }: PluginSurfaceProps) {
                 <button type="button" className="cm-p115-btn" onClick={() => void handleMkdir()}>
                   新建目录
                 </button>
+                <input
+                  className="cm-p115-input"
+                  style={{ width: 180 }}
+                  value={searchText}
+                  onChange={(e) => setSearchText(e.target.value)}
+                  placeholder="搜索本地缓存..."
+                />
+                <button type="button" className="cm-p115-btn" onClick={() => void handleSearch()}>
+                  搜索
+                </button>
+                {searchResults ? (
+                  <button
+                    type="button"
+                    className="cm-p115-btn"
+                    onClick={() => {
+                      setSearchText("");
+                      setSearchResults(null);
+                    }}
+                  >
+                    清除搜索
+                  </button>
+                ) : null}
               </div>
+              {playUrlInfo ? (
+                <div className="cm-p115-alert cm-p115-stack" style={{ gap: 6 }}>
+                  <div className="cm-p115-row" style={{ justifyContent: "space-between" }}>
+                    <strong>播放链接：{playUrlInfo.name}</strong>
+                    <button
+                      type="button"
+                      className="cm-p115-btn"
+                      onClick={() => setPlayUrlInfo(null)}
+                    >
+                      关闭
+                    </button>
+                  </div>
+                  <div className="cm-p115-mono" style={{ wordBreak: "break-all" }}>
+                    302 直链：{playUrlInfo.data.redirect_url}
+                  </div>
+                  <div className="cm-p115-mono" style={{ wordBreak: "break-all" }}>
+                    流式代理：{playUrlInfo.data.proxy_url}
+                  </div>
+                </div>
+              ) : null}
               <div className="cm-p115-table-wrap">
                 <table className="cm-p115-table">
                   <thead>
@@ -506,39 +739,85 @@ export default function Pan115Page({ host }: PluginSurfaceProps) {
                       <th>类型</th>
                       <th>大小</th>
                       <th>PickCode</th>
+                      <th>操作</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {cloudItems.length === 0 ? (
+                    {displayedItems.length === 0 ? (
                       <tr>
-                        <td colSpan={4} className="cm-p115-muted">
-                          当前目录为空
+                        <td colSpan={5} className="cm-p115-muted">
+                          {searchResults ? "未找到匹配的缓存条目" : "当前目录为空"}
                         </td>
                       </tr>
                     ) : (
-                      cloudItems.map((item) => (
+                      displayedItems.map((item) => (
                         <tr key={item.file_id}>
                           <td>
                             {item.is_dir ? (
                               <button
                                 type="button"
                                 className="cm-p115-btn"
-                                onClick={() =>
+                                onClick={() => {
+                                  setSearchResults(null);
                                   setBreadcrumbs((prev) => [
                                     ...prev,
                                     { cid: item.file_id, name: item.name, path: item.path },
-                                  ])
-                                }
+                                  ]);
+                                }}
                               >
                                 📁 {item.name}
                               </button>
                             ) : (
-                              item.name
+                              <span>{item.name}</span>
                             )}
+                            {searchResults ? (
+                              <div className="cm-p115-muted cm-p115-mono">{item.path}</div>
+                            ) : null}
                           </td>
                           <td>{item.is_dir ? "目录" : "文件"}</td>
                           <td>{item.is_dir ? "—" : formatBytes(item.size)}</td>
                           <td className="cm-p115-mono">{item.pick_code || "—"}</td>
+                          <td>
+                            <div className="cm-p115-row">
+                              {!item.is_dir && item.pick_code ? (
+                                <button
+                                  type="button"
+                                  className="cm-p115-btn"
+                                  onClick={() => void handleGetPlayUrl(item)}
+                                >
+                                  播放链接
+                                </button>
+                              ) : null}
+                              <button
+                                type="button"
+                                className="cm-p115-btn"
+                                onClick={() => void handleRename(item)}
+                              >
+                                重命名
+                              </button>
+                              <button
+                                type="button"
+                                className="cm-p115-btn"
+                                onClick={() => void handleMove(item)}
+                              >
+                                移动
+                              </button>
+                              <button
+                                type="button"
+                                className="cm-p115-btn"
+                                onClick={() => void handleCopy(item)}
+                              >
+                                复制
+                              </button>
+                              <button
+                                type="button"
+                                className="cm-p115-btn"
+                                onClick={() => void handleDelete(item)}
+                              >
+                                删除
+                              </button>
+                            </div>
+                          </td>
                         </tr>
                       ))
                     )}
@@ -548,8 +827,29 @@ export default function Pan115Page({ host }: PluginSurfaceProps) {
             </div>
           </Card>
 
-          <Card title="批量生成 .strm" description={`基于当前目录 ${curDir.path}（模式：${cloudSource}）`}>
+          <Card title="批量生成 .strm" description={`基于当前目录 ${curDir.path}`}>
             <div className="cm-p115-two-col">
+              <label className="cm-p115-field">
+                <span>同步模式</span>
+                <select
+                  className="cm-p115-select"
+                  value={strmMode}
+                  onChange={(e) => setStrmMode(e.target.value as StrmSyncMode)}
+                >
+                  <option value="cache">缓存优先（未命中回源 115）</option>
+                  <option value="api">强制实时（刷新目录缓存）</option>
+                  <option value="db">仅本地 DB 缓存（零 API）</option>
+                </select>
+              </label>
+              <label className="cm-p115-field">
+                <span>排除目录（逗号分隔）</span>
+                <input
+                  className="cm-p115-input"
+                  value={strmJumpDirs}
+                  onChange={(e) => setStrmJumpDirs(e.target.value)}
+                  placeholder="temp, trailers"
+                />
+              </label>
               <label className="cm-p115-field">
                 <span>输出目录（须在宿主授权的可写目录内）</span>
                 <input
@@ -570,6 +870,22 @@ export default function Pan115Page({ host }: PluginSurfaceProps) {
               </label>
             </div>
             <div className="cm-p115-row" style={{ marginTop: 10 }}>
+              <label className="cm-p115-row cm-p115-muted">
+                <input
+                  type="checkbox"
+                  checked={strmSkipExisting}
+                  onChange={(e) => setStrmSkipExisting(e.target.checked)}
+                />
+                跳过已存在文件
+              </label>
+              <label className="cm-p115-row cm-p115-muted">
+                <input
+                  type="checkbox"
+                  checked={strmDownloadSubs}
+                  onChange={(e) => setStrmDownloadSubs(e.target.checked)}
+                />
+                下载同名字幕
+              </label>
               <label className="cm-p115-row cm-p115-muted">
                 <input
                   type="checkbox"
@@ -614,6 +930,149 @@ export default function Pan115Page({ host }: PluginSurfaceProps) {
                 </table>
               </div>
             ) : null}
+          </Card>
+        </div>
+      ) : null}
+
+      {tab === "share" ? (
+        <div className="cm-p115-two-col">
+          <Card title="115 分享解析与转存" description="支持 115.com / anxia.com / 115cdn.com 分享链接">
+            {!overview?.capabilities.can_share ? (
+              <div className="cm-p115-alert">仅 Cookie 通道支持分享解析与转存，请先配置 Cookie。</div>
+            ) : null}
+            <div className="cm-p115-stack" style={{ marginTop: 10 }}>
+              <label className="cm-p115-field">
+                <span>分享链接</span>
+                <input
+                  className="cm-p115-input"
+                  value={shareUrl}
+                  onChange={(e) => setShareUrl(e.target.value)}
+                  placeholder="https://115.com/s/xxxx?password=yyyy"
+                />
+              </label>
+              <div className="cm-p115-row">
+                <button
+                  type="button"
+                  className="cm-p115-btn cm-p115-btn-primary"
+                  disabled={!overview?.capabilities.can_share}
+                  onClick={() => void handleListShare()}
+                >
+                  解析分享
+                </button>
+                <input
+                  className="cm-p115-input"
+                  style={{ width: 150 }}
+                  value={shareTargetCid}
+                  onChange={(e) => setShareTargetCid(e.target.value)}
+                  placeholder="目标 CID（默认 0）"
+                />
+                <button
+                  type="button"
+                  className="cm-p115-btn"
+                  disabled={!overview?.capabilities.can_share || shareFiles.length === 0}
+                  onClick={() => void handleSaveShare()}
+                >
+                  转存所选 ({selectedShareIds.length})
+                </button>
+              </div>
+              {shareFiles.length > 0 ? (
+                <div className="cm-p115-table-wrap">
+                  <table className="cm-p115-table">
+                    <thead>
+                      <tr>
+                        <th>选择</th>
+                        <th>名称</th>
+                        <th>大小</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {shareFiles.map((f) => (
+                        <tr key={f.file_id}>
+                          <td>
+                            <input
+                              type="checkbox"
+                              checked={selectedShareIds.includes(f.file_id)}
+                              onChange={(e) =>
+                                setSelectedShareIds((prev) =>
+                                  e.target.checked
+                                    ? [...prev, f.file_id]
+                                    : prev.filter((id) => id !== f.file_id),
+                                )
+                              }
+                            />
+                          </td>
+                          <td>{f.is_dir ? `📁 ${f.file_name}` : f.file_name}</td>
+                          <td>{f.is_dir ? "—" : formatBytes(f.file_size)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : null}
+            </div>
+          </Card>
+
+          <Card title="离线下载" description="支持 magnet / ed2k / HTTP 链接（每行一条）">
+            {!overview?.capabilities.can_offline ? (
+              <div className="cm-p115-alert">仅 Cookie 通道支持离线下载，请先配置 Cookie。</div>
+            ) : null}
+            <div className="cm-p115-stack" style={{ marginTop: 10 }}>
+              <label className="cm-p115-field">
+                <span>目标目录 CID（默认 0 根目录）</span>
+                <input
+                  className="cm-p115-input"
+                  value={offlineTargetCid}
+                  onChange={(e) => setOfflineTargetCid(e.target.value)}
+                  placeholder="0"
+                />
+              </label>
+              <label className="cm-p115-field">
+                <span>下载链接列表</span>
+                <textarea
+                  className="cm-p115-textarea"
+                  rows={5}
+                  value={offlineText}
+                  onChange={(e) => setOfflineText(e.target.value)}
+                  placeholder={"magnet:?xt=urn:btih:...\ned2k://..."}
+                />
+              </label>
+              <ActionBar
+                primary={
+                  <button
+                    type="button"
+                    className="cm-p115-btn cm-p115-btn-primary"
+                    disabled={!overview?.capabilities.can_offline}
+                    onClick={() => void handleSubmitOffline()}
+                  >
+                    提交离线下载
+                  </button>
+                }
+              />
+              {offlineResults.length > 0 ? (
+                <div className="cm-p115-table-wrap">
+                  <table className="cm-p115-table">
+                    <thead>
+                      <tr>
+                        <th>状态</th>
+                        <th>结果</th>
+                        <th>链接</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {offlineResults.map((r, i) => (
+                        <tr key={i}>
+                          <td>
+                            <StatusPill label={r.ok ? "成功" : "失败"} tone={r.ok ? "ok" : "danger"} />
+                          </td>
+                          <td>{r.message}</td>
+                          <td className="cm-p115-mono">{r.url}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : null}
+            </div>
           </Card>
         </div>
       ) : null}

@@ -30,11 +30,97 @@ async fn spawn_axum(router: Router) -> std::net::SocketAddr {
     addr
 }
 
-async fn mock_115_server() -> (std::net::SocketAddr, Arc<Mutex<Option<String>>>) {
+async fn mock_115_server() -> (
+    std::net::SocketAddr,
+    Arc<Mutex<Option<String>>>,
+    Arc<std::sync::atomic::AtomicUsize>,
+    Arc<std::sync::atomic::AtomicUsize>,
+) {
     let seen_ua: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let list_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let list_phase = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let ua_clone = seen_ua.clone();
+    let calls_clone = list_calls.clone();
+    let phase_clone = list_phase.clone();
 
     let app = Router::new()
+        .route(
+            "/files",
+            get({
+                move |Query(q): Query<BTreeMap<String, String>>| {
+                    let calls = calls_clone.clone();
+                    let phase = phase_clone.clone();
+                    async move {
+                        calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        let cid = q.get("cid").map(String::as_str).unwrap_or("0");
+                        let data = if cid == "dir-skip" {
+                            json!([
+                                { "fid": "f-skip", "n": "SkipMe.mkv", "s": 100, "pc": "pc_skip", "te": 10 }
+                            ])
+                        } else if phase.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+                            json!([
+                                { "cid": "dir-skip", "n": "temp", "te": 10 },
+                                { "fid": "f-keep", "n": "Keep.mkv", "s": 200, "pc": "pc_stream", "te": 20 },
+                                { "fid": "f-sub", "n": "Keep.srt", "s": 16, "pc": "pc_stream", "te": 20 },
+                                { "fid": "f-gone", "n": "Gone.mkv", "s": 50, "pc": "pc_gone", "te": 20 }
+                            ])
+                        } else {
+                            json!([
+                                { "fid": "f-keep", "n": "Keep.mkv", "s": 200, "pc": "pc_stream", "te": 20 }
+                            ])
+                        };
+                        Json(json!({ "state": true, "data": data }))
+                    }
+                }
+            }),
+        )
+        .route(
+            "/files/move",
+            post(|| async { Json(json!({ "state": true })) }),
+        )
+        .route(
+            "/files/copy",
+            post(|| async { Json(json!({ "state": true })) }),
+        )
+        .route(
+            "/open/user/info",
+            get(|| async {
+                Json(json!({
+                    "state": true,
+                    "code": 0,
+                    "data": {
+                        "user_name": "demo_user",
+                        "vip_info": { "level_name": "VIP" },
+                        "rt_space_info": {
+                            "all_total": { "size": 10_000 },
+                            "all_use": { "size": 2_500 },
+                            "all_remain": { "size": 7_500 }
+                        }
+                    }
+                }))
+            }),
+        )
+        .route(
+            "/share/snap",
+            get(|| async {
+                Json(json!({
+                    "state": true,
+                    "data": {
+                        "list": [
+                            { "fid": "sf-1", "n": "Shared.mkv", "s": 1024, "fc": 1 }
+                        ]
+                    }
+                }))
+            }),
+        )
+        .route(
+            "/share/receive",
+            post(|| async { Json(json!({ "state": true })) }),
+        )
+        .route(
+            "/web/lixian/",
+            post(|| async { Json(json!({ "state": true, "msg": "ok" })) }),
+        )
         .route(
             "/open/ufile/downurl",
             post({
@@ -160,7 +246,7 @@ async fn mock_115_server() -> (std::net::SocketAddr, Arc<Mutex<Option<String>>>)
         );
 
     let addr = spawn_axum(app).await;
-    (addr, seen_ua)
+    (addr, seen_ua, list_calls, list_phase)
 }
 
 #[tokio::test]
@@ -170,7 +256,7 @@ async fn plugin_health_play_redirect_proxy_upload_checkin_and_life_events() {
     let local_file = media_dir.path().join("demo.mkv");
     tokio::fs::write(&local_file, b"hello world").await.unwrap();
 
-    let (mock_addr, seen_ua) = mock_115_server().await;
+    let (mock_addr, seen_ua, list_calls, list_phase) = mock_115_server().await;
     let mock_base = format!("http://{mock_addr}");
 
     let env = PluginRuntimeEnv {
@@ -230,6 +316,7 @@ async fn plugin_health_play_redirect_proxy_upload_checkin_and_life_events() {
             checkin_url: format!("{mock_base}/android/2.0/user/points_sign"),
             upload_init_url: format!("{mock_base}/4.0/initupload.php"),
             oss_token_url: format!("{mock_base}/3.0/gettoken.php"),
+            offline_url: format!("{mock_base}/web/lixian/"),
         },
     ));
     state
@@ -387,4 +474,186 @@ async fn plugin_health_play_redirect_proxy_upload_checkin_and_life_events() {
         .unwrap();
     assert_eq!(le["inserted"], 1);
     assert_eq!(le["last_event_id"], 5001);
+
+    // 7. DB-first directory cache + search + force refresh removes deleted item.
+    let l1: serde_json::Value = client
+        .get(format!("{base}/admin/cloud/list?cid=0&parent_path=/"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(l1["source"], "remote");
+    assert_eq!(list_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    let l2: serde_json::Value = client
+        .get(format!("{base}/admin/cloud/list?cid=0&parent_path=/"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(l2["source"], "cache");
+    assert_eq!(list_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    let search: serde_json::Value = client
+        .get(format!("{base}/admin/cloud/search?q=keep"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(search["items"].as_array().unwrap().len(), 2);
+
+    // 8. STRM generation in `cache` mode skips `temp` dir and downloads companion `.srt`.
+    let strm_dir = tempfile::tempdir().unwrap();
+    let browser_ua = cm_pan115::driver::cookie::appver::browser_user_agent();
+    state
+        .driver
+        .link_cache
+        .put(
+            "pc_stream",
+            &browser_ua,
+            cm_pan115::driver::DownloadLink {
+                url: format!("{mock_base}/stream/demo.mkv"),
+                file_name: "Keep.srt".into(),
+                file_size: 16,
+                ua_used: browser_ua.clone(),
+            },
+            Duration::from_secs(60),
+        )
+        .await;
+    let strm_res: serde_json::Value = client
+        .post(format!("{base}/admin/strm/generate"))
+        .json(&json!({
+            "mode": "cache",
+            "cloud_cid": "0",
+            "cloud_dir": "/",
+            "output_dir": strm_dir.path().to_string_lossy(),
+            "prune_stale": false,
+            "jump_dirs": ["temp"],
+            "download_subtitles": true,
+            "skip_existing_strm": true
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(strm_res["status"], "completed");
+    assert!(strm_dir.path().join("Keep.strm").exists());
+    assert!(strm_dir.path().join("Keep.srt").exists());
+    assert!(!strm_dir.path().join("temp").exists());
+
+    // Force refresh sees `f-gone` deleted remotely.
+    list_phase.store(1, std::sync::atomic::Ordering::SeqCst);
+    let l3: serde_json::Value = client
+        .get(format!("{base}/admin/cloud/list?cid=0&parent_path=/&force=true"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(l3["source"], "remote");
+    assert_eq!(list_calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+    assert_eq!(l3["items"].as_array().unwrap().len(), 1);
+
+    // 9. Space, move, copy, share list/save, offline add.
+    let space: serde_json::Value = client
+        .get(format!("{base}/admin/cloud/space"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(space["total_bytes"], 10_000);
+    assert_eq!(space["user_name"], "demo_user");
+
+    let mv = client
+        .post(format!("{base}/admin/cloud/move"))
+        .json(&json!({ "file_ids": ["f-keep"], "to_cid": "1", "from_cid": "0" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(mv.status(), StatusCode::OK);
+
+    let cp = client
+        .post(format!("{base}/admin/cloud/copy"))
+        .json(&json!({ "file_ids": ["f-keep"], "to_cid": "2" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cp.status(), StatusCode::OK);
+
+    let share_items: serde_json::Value = client
+        .post(format!("{base}/admin/share/list"))
+        .json(&json!({ "share_url": "https://115.com/s/sw123?password=pw" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(share_items["items"].as_array().unwrap().len(), 1);
+
+    let share_save: serde_json::Value = client
+        .post(format!("{base}/admin/share/save"))
+        .json(&json!({
+            "share_url": "https://115.com/s/sw123?password=pw",
+            "target_cid": "0",
+            "file_ids": ["sf-1"]
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(share_save["saved"], 1);
+
+    let offline: serde_json::Value = client
+        .post(format!("{base}/admin/offline/add"))
+        .json(&json!({
+            "target_cid": "0",
+            "urls": ["magnet:?xt=urn:btih:0123456789abcdef"]
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(offline["results"][0]["ok"], true);
+
+    // 10. Signed play-url helper + standalone `/api/v1/plugins/{id}/public/play/{pick_code}` alias.
+    let play_url_resp: serde_json::Value = client
+        .get(format!("{base}/admin/cloud/play-url?pick_code=pc_rapid_1"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let full_url = play_url_resp["url"].as_str().unwrap();
+    assert!(full_url.contains("/api/v1/plugins/cm.pan115/public/play/pc_rapid_1?sig="));
+    let parsed_path = url::Url::parse(full_url).unwrap();
+    let path_and_query = format!(
+        "{}?{}",
+        parsed_path.path(),
+        parsed_path.query().unwrap_or("")
+    );
+    let alias_redir = client
+        .get(format!("{base}{path_and_query}"))
+        .header(header::USER_AGENT, "IINA/1.3")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(alias_redir.status(), StatusCode::FOUND);
+    assert_eq!(seen_ua.lock().unwrap().as_deref(), Some("IINA/1.3"));
 }

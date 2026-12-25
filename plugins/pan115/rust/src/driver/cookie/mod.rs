@@ -6,6 +6,7 @@ pub mod ec115;
 pub mod life_events;
 pub mod m115;
 pub mod qrcode;
+pub mod share;
 pub mod upload;
 
 use std::sync::Arc;
@@ -13,8 +14,10 @@ use std::sync::Arc;
 use reqwest::Client;
 use tokio::sync::Mutex;
 
+use super::rate_limit::HostRateLimiter;
 use super::{
-    CloudObject, DownloadLink, DriverError, json_state_ok, json_val_to_i64, json_val_to_string,
+    CloudObject, DownloadLink, DriverError, SpaceInfo, json_state_ok, json_val_to_i64,
+    json_val_to_string,
 };
 
 #[derive(Clone, Debug)]
@@ -26,6 +29,7 @@ pub struct CookieEndpoints {
     pub checkin_url: String,
     pub upload_init_url: String,
     pub oss_token_url: String,
+    pub offline_url: String,
 }
 
 impl Default for CookieEndpoints {
@@ -38,6 +42,7 @@ impl Default for CookieEndpoints {
             checkin_url: checkin::DEFAULT_CHECKIN_URL.into(),
             upload_init_url: "https://uplb.115.com/4.0/initupload.php".into(),
             oss_token_url: "https://uplb.115.com/3.0/gettoken.php".into(),
+            offline_url: "https://115.com/web/lixian/?ct=lixian&ac=add_task_url".into(),
         }
     }
 }
@@ -47,6 +52,7 @@ pub struct CookieDriver {
     pub(crate) cookie: String,
     pub(crate) endpoints: CookieEndpoints,
     user_info: Arc<Mutex<Option<(i64, String)>>>,
+    rate_limiter: Option<Arc<HostRateLimiter>>,
 }
 
 impl CookieDriver {
@@ -60,6 +66,18 @@ impl CookieDriver {
             cookie,
             endpoints,
             user_info: Arc::new(Mutex::new(None)),
+            rate_limiter: None,
+        }
+    }
+
+    pub fn with_rate_limiter(mut self, limiter: Arc<HostRateLimiter>) -> Self {
+        self.rate_limiter = Some(limiter);
+        self
+    }
+
+    pub(crate) async fn pace(&self, url: &str) {
+        if let Some(limiter) = &self.rate_limiter {
+            limiter.wait_for_url(url).await;
         }
     }
 
@@ -115,6 +133,7 @@ impl CookieDriver {
         let mut offset = 0usize;
         let limit = 1000usize;
         loop {
+            self.pace(&url).await;
             let json: serde_json::Value = self
                 .client
                 .get(&url)
@@ -188,6 +207,7 @@ impl CookieDriver {
     pub async fn create_folder(&self, parent_id: &str, name: &str) -> Result<String, DriverError> {
         let pid = if parent_id.trim().is_empty() { "0" } else { parent_id.trim() };
         let url = format!("{}/files/add", self.endpoints.webapi_base);
+        self.pace(&url).await;
         let json: serde_json::Value = self
             .client
             .post(url)
@@ -241,6 +261,7 @@ impl CookieDriver {
 
     pub async fn rename(&self, file_id: &str, new_name: &str) -> Result<(), DriverError> {
         let url = format!("{}/files/batch_rename", self.endpoints.webapi_base);
+        self.pace(&url).await;
         let key = format!("files_new_name[{file_id}]");
         let json: serde_json::Value = self
             .client
@@ -267,6 +288,7 @@ impl CookieDriver {
             return Ok(());
         }
         let url = format!("{}/rb/delete", self.endpoints.webapi_base);
+        self.pace(&url).await;
         let mut form: Vec<(String, String)> = Vec::with_capacity(file_ids.len());
         for (idx, fid) in file_ids.iter().enumerate() {
             form.push((format!("fid[{idx}]"), fid.clone()));
@@ -291,6 +313,126 @@ impl CookieDriver {
         Ok(())
     }
 
+    pub async fn move_files(&self, to_cid: &str, file_ids: &[String]) -> Result<(), DriverError> {
+        if file_ids.is_empty() {
+            return Ok(());
+        }
+        let pid = if to_cid.trim().is_empty() { "0" } else { to_cid.trim() };
+        let url = format!("{}/files/move", self.endpoints.webapi_base);
+        self.pace(&url).await;
+        let mut form: Vec<(String, String)> = Vec::with_capacity(file_ids.len() + 1);
+        form.push(("pid".into(), pid.to_string()));
+        for (idx, fid) in file_ids.iter().enumerate() {
+            form.push((format!("fid[{idx}]"), fid.clone()));
+        }
+        let json: serde_json::Value = self
+            .client
+            .post(&url)
+            .header("Cookie", &self.cookie)
+            .header("User-Agent", appver::browser_user_agent())
+            .form(&form)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        if !json.get("state").is_some_and(json_state_ok) {
+            return Err(DriverError::Api {
+                code: json.get("errno").map(json_val_to_i64).unwrap_or(-1),
+                message: json
+                    .get("error")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("cookie move failed")
+                    .to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    pub async fn copy_files(&self, to_cid: &str, file_ids: &[String]) -> Result<(), DriverError> {
+        if file_ids.is_empty() {
+            return Ok(());
+        }
+        let pid = if to_cid.trim().is_empty() { "0" } else { to_cid.trim() };
+        let url = format!("{}/files/copy", self.endpoints.webapi_base);
+        self.pace(&url).await;
+        let mut form: Vec<(String, String)> = Vec::with_capacity(file_ids.len() + 1);
+        form.push(("pid".into(), pid.to_string()));
+        for (idx, fid) in file_ids.iter().enumerate() {
+            form.push((format!("fid[{idx}]"), fid.clone()));
+        }
+        let json: serde_json::Value = self
+            .client
+            .post(&url)
+            .header("Cookie", &self.cookie)
+            .header("User-Agent", appver::browser_user_agent())
+            .form(&form)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        if !json.get("state").is_some_and(json_state_ok) {
+            return Err(DriverError::Api {
+                code: json.get("errno").map(json_val_to_i64).unwrap_or(-1),
+                message: json
+                    .get("error")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("cookie copy failed")
+                    .to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    pub async fn space_info(&self) -> Result<SpaceInfo, DriverError> {
+        let url = format!("{}/files/index_info", self.endpoints.webapi_base);
+        self.pace(&url).await;
+        let json: serde_json::Value = self
+            .client
+            .get(&url)
+            .header("Cookie", &self.cookie)
+            .header("User-Agent", appver::browser_user_agent())
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        if !json.get("state").is_some_and(json_state_ok) {
+            return Err(DriverError::Api {
+                code: json.get("errno").map(json_val_to_i64).unwrap_or(-1),
+                message: json
+                    .get("error")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("cookie space_info failed")
+                    .to_string(),
+            });
+        }
+        let total = json
+            .pointer("/data/space_info/all_total/size")
+            .map(json_val_to_i64)
+            .unwrap_or(0)
+            .max(0) as u64;
+        let used = json
+            .pointer("/data/space_info/all_use/size")
+            .map(json_val_to_i64)
+            .unwrap_or(0)
+            .max(0) as u64;
+        let remain = json
+            .pointer("/data/space_info/all_remain/size")
+            .map(json_val_to_i64)
+            .unwrap_or_else(|| (total.saturating_sub(used)) as i64)
+            .max(0) as u64;
+        Ok(SpaceInfo {
+            total_bytes: total,
+            used_bytes: used,
+            remain_bytes: remain,
+            user_name: String::new(),
+            vip: false,
+            source: "cookie".into(),
+        })
+    }
+
     pub async fn download_url_with_ua(
         &self,
         pick_code: &str,
@@ -301,6 +443,7 @@ impl CookieDriver {
         let data = m115::encode(params.as_bytes(), &key);
         let t = chrono::Utc::now().timestamp().to_string();
         let url = format!("{}/app/chrome/downurl", self.endpoints.proapi_base);
+        self.pace(&url).await;
         let json: serde_json::Value = self
             .client
             .post(url)

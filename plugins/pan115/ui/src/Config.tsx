@@ -8,6 +8,8 @@ import {
   type LibraryUploadRule,
   type OverviewResponse,
   type PlayMode,
+  type StrmScheduleRule,
+  type StrmSyncMode,
   fetchOverview,
   updateConfig,
 } from "./api";
@@ -17,8 +19,13 @@ export default function Pan115Config({ host }: PluginSurfaceProps) {
   const [publicBaseUrl, setPublicBaseUrl] = useState("");
   const [playMode, setPlayMode] = useState<PlayMode>("redirect");
   const [cacheTtl, setCacheTtl] = useState(600);
+  const [dirCacheTtl, setDirCacheTtl] = useState(3600);
   const [qps, setQps] = useState(1.5);
   const [guardRatio, setGuardRatio] = useState(0.3);
+  const [jumpDirsText, setJumpDirsText] = useState("");
+  const [downloadSubtitles, setDownloadSubtitles] = useState(false);
+  const [skipExistingStrm, setSkipExistingStrm] = useState(true);
+  const [schedules, setSchedules] = useState<StrmScheduleRule[]>([]);
   const [checkinEnabled, setCheckinEnabled] = useState(false);
   const [checkinHour, setCheckinHour] = useState(8);
   const [lifeEnabled, setLifeEnabled] = useState(false);
@@ -39,8 +46,13 @@ export default function Pan115Config({ host }: PluginSurfaceProps) {
       setPublicBaseUrl(data.config.strm.public_base_url);
       setPlayMode(data.config.strm.play_mode);
       setCacheTtl(data.config.strm.link_cache_ttl_secs);
+      setDirCacheTtl(data.config.strm.dir_cache_ttl_secs ?? 3600);
       setQps(data.config.qps);
       setGuardRatio(data.config.strm.delete_guard_ratio);
+      setJumpDirsText((data.config.strm.jump_dirs ?? []).join(", "));
+      setDownloadSubtitles(Boolean(data.config.strm.download_subtitles));
+      setSkipExistingStrm(data.config.strm.skip_existing_strm ?? true);
+      setSchedules(data.config.strm_schedules ?? []);
       setCheckinEnabled(data.config.checkin.enabled);
       setCheckinHour(data.config.checkin.hour);
       setLifeEnabled(data.config.life_events.enabled);
@@ -63,12 +75,21 @@ export default function Pan115Config({ host }: PluginSurfaceProps) {
     setError(null);
     setMessage(null);
     try {
+      const jumpDirs = jumpDirsText
+        .split(/[,\n]/)
+        .map((s) => s.trim())
+        .filter(Boolean);
       await updateConfig(host, {
         public_base_url: publicBaseUrl.trim(),
         play_mode: playMode,
         link_cache_ttl_secs: Number(cacheTtl) || 600,
+        dir_cache_ttl_secs: Math.max(30, Number(dirCacheTtl) || 3600),
         qps: Number(qps) || 1.5,
         delete_guard_ratio: Number(guardRatio) || 0.3,
+        jump_dirs: jumpDirs,
+        download_subtitles: downloadSubtitles,
+        skip_existing_strm: skipExistingStrm,
+        strm_schedules: schedules,
         upload_rules: rules,
         checkin: { enabled: checkinEnabled, hour: Math.max(0, Math.min(23, Number(checkinHour) || 8)) },
         life_events: {
@@ -104,14 +125,34 @@ export default function Pan115Config({ host }: PluginSurfaceProps) {
     ]);
   };
 
+  const addSchedule = () => {
+    setSchedules((prev) => [
+      ...prev,
+      {
+        id: `sched-${Date.now()}`,
+        name: "电影库同步",
+        enabled: true,
+        mode: "cache",
+        cloud_cid: "0",
+        cloud_dir: "/Movies",
+        output_dir: overview?.writable_dirs[0] ?? "",
+        library_id: overview?.library_roots[0]?.library_id ?? "",
+        root_id: "",
+        prune_stale: false,
+        download_subtitles: false,
+        interval_minutes: 120,
+      },
+    ]);
+  };
+
   return (
     <div className="cm-p115-stack">
       {error ? <div className="cm-p115-error">{error}</div> : null}
       {message ? <div className="cm-p115-ok">{message}</div> : null}
 
       <Card
-        title="115 播放与 STRM 设置"
-        description="公网/局域网播放器访问 .strm 的基地址及直链模式"
+        title="115 播放、缓存与 STRM 设置"
+        description="默认目录浏览与缓存优先 STRM 同步均走本地 pan115_catalog.db，未命中或过期时再回源 115"
         actions={
           overview ? (
             <div className="cm-p115-row">
@@ -160,6 +201,17 @@ export default function Pan115Config({ host }: PluginSurfaceProps) {
             />
           </label>
           <label className="cm-p115-field">
+            <span>目录 DB 缓存 TTL（秒）</span>
+            <input
+              className="cm-p115-input"
+              type="number"
+              min={30}
+              max={604800}
+              value={dirCacheTtl}
+              onChange={(e) => setDirCacheTtl(Number(e.target.value))}
+            />
+          </label>
+          <label className="cm-p115-field">
             <span>删除保护阈值（0.01~1.0）</span>
             <input
               className="cm-p115-input"
@@ -183,7 +235,147 @@ export default function Pan115Config({ host }: PluginSurfaceProps) {
               onChange={(e) => setQps(Number(e.target.value))}
             />
           </label>
+          <label className="cm-p115-field">
+            <span>排除目录（逗号或换行分隔，支持段名或前缀）</span>
+            <input
+              className="cm-p115-input"
+              value={jumpDirsText}
+              onChange={(e) => setJumpDirsText(e.target.value)}
+              placeholder="temp, trailers, movies/sample"
+            />
+          </label>
+          <div className="cm-p115-row" style={{ alignItems: "flex-end", paddingBottom: 4 }}>
+            <label className="cm-p115-row">
+              <input
+                type="checkbox"
+                checked={skipExistingStrm}
+                onChange={(e) => setSkipExistingStrm(e.target.checked)}
+              />
+              <span>跳过已存在的 .strm / 字幕</span>
+            </label>
+            <label className="cm-p115-row">
+              <input
+                type="checkbox"
+                checked={downloadSubtitles}
+                onChange={(e) => setDownloadSubtitles(e.target.checked)}
+              />
+              <span>同步下载同名字幕</span>
+            </label>
+          </div>
         </div>
+      </Card>
+
+      <Card
+        title="定时 STRM 同步任务"
+        description="按设定间隔自动执行批量 STRM 同步（最低 15 分钟）"
+        actions={
+          <button type="button" className="cm-p115-btn" onClick={addSchedule}>
+            新增定时任务
+          </button>
+        }
+      >
+        {schedules.length === 0 ? (
+          <div className="cm-p115-muted">暂未配置定时 STRM 同步任务。</div>
+        ) : (
+          <div className="cm-p115-stack">
+            {schedules.map((s, idx) => (
+              <div key={s.id} className="cm-p115-row">
+                <input
+                  type="checkbox"
+                  checked={s.enabled}
+                  onChange={(e) =>
+                    setSchedules((prev) =>
+                      prev.map((it, i) => (i === idx ? { ...it, enabled: e.target.checked } : it)),
+                    )
+                  }
+                />
+                <input
+                  className="cm-p115-input"
+                  style={{ width: 120 }}
+                  value={s.name}
+                  placeholder="任务名"
+                  onChange={(e) =>
+                    setSchedules((prev) =>
+                      prev.map((it, i) => (i === idx ? { ...it, name: e.target.value } : it)),
+                    )
+                  }
+                />
+                <select
+                  className="cm-p115-select"
+                  style={{ width: 110 }}
+                  value={s.mode}
+                  onChange={(e) =>
+                    setSchedules((prev) =>
+                      prev.map((it, i) => (i === idx ? { ...it, mode: e.target.value as StrmSyncMode } : it)),
+                    )
+                  }
+                >
+                  <option value="cache">缓存优先</option>
+                  <option value="api">强制实时</option>
+                  <option value="db">仅本地缓存</option>
+                </select>
+                <input
+                  className="cm-p115-input"
+                  style={{ width: 130 }}
+                  value={s.cloud_dir}
+                  placeholder="/Movies"
+                  onChange={(e) =>
+                    setSchedules((prev) =>
+                      prev.map((it, i) => (i === idx ? { ...it, cloud_dir: e.target.value } : it)),
+                    )
+                  }
+                />
+                <input
+                  className="cm-p115-input"
+                  style={{ width: 160 }}
+                  value={s.output_dir}
+                  placeholder="STRM 输出目录"
+                  onChange={(e) =>
+                    setSchedules((prev) =>
+                      prev.map((it, i) => (i === idx ? { ...it, output_dir: e.target.value } : it)),
+                    )
+                  }
+                />
+                <input
+                  className="cm-p115-input"
+                  style={{ width: 80 }}
+                  type="number"
+                  min={15}
+                  value={s.interval_minutes}
+                  title="间隔（分钟）"
+                  onChange={(e) =>
+                    setSchedules((prev) =>
+                      prev.map((it, i) =>
+                        i === idx ? { ...it, interval_minutes: Number(e.target.value) || 120 } : it,
+                      ),
+                    )
+                  }
+                />
+                <label className="cm-p115-row cm-p115-muted">
+                  <input
+                    type="checkbox"
+                    checked={s.download_subtitles}
+                    onChange={(e) =>
+                      setSchedules((prev) =>
+                        prev.map((it, i) =>
+                          i === idx ? { ...it, download_subtitles: e.target.checked } : it,
+                        ),
+                      )
+                    }
+                  />
+                  字幕
+                </label>
+                <button
+                  type="button"
+                  className="cm-p115-btn"
+                  onClick={() => setSchedules((prev) => prev.filter((_, i) => i !== idx))}
+                >
+                  移除
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
       </Card>
 
       <Card

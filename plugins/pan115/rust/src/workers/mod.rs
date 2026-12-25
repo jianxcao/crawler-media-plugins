@@ -1,8 +1,10 @@
 //! Background workers and shared application state for `cm.pan115`.
 
 pub mod bulk_strm;
+pub mod cache_dir;
 pub mod checkin;
 pub mod life_events;
+pub mod strm_scheduler;
 pub mod upload;
 
 use std::collections::HashMap;
@@ -22,6 +24,7 @@ use crate::config::Pan115Config;
 use crate::driver::UnifiedDriver;
 use crate::driver::open_api::{OpenTokenState, TokenRefreshedCallback};
 use crate::store::{CatalogDb, StateDb, UploadJobRecord};
+use cache_dir::DirCacheManager;
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -92,6 +95,7 @@ pub struct AppState {
     pub catalog_db: CatalogDb,
     pub state_db: StateDb,
     pub driver: Arc<UnifiedDriver>,
+    pub dir_cache: Arc<DirCacheManager>,
     pub action_hub: ActionHub,
     pub upload_tx: broadcast::Sender<UploadJobRecord>,
     pub active_jobs: Arc<AtomicU64>,
@@ -123,6 +127,7 @@ impl AppState {
             catalog_db,
             state_db,
             driver,
+            dir_cache: Arc::new(DirCacheManager::new()),
             action_hub,
             upload_tx,
             active_jobs: Arc::new(AtomicU64::new(0)),

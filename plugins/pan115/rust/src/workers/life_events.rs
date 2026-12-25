@@ -87,6 +87,7 @@ pub async fn run_life_events_poll(state: &AppState) -> Result<LifeEventsPollSumm
         match item.event_type {
             LIFE_EVENT_DELETE_FILE => {
                 let _ = state.catalog_db.delete_by_id(&item.file_id);
+                let _ = state.catalog_db.invalidate_dir(&item.parent_id);
                 catalog_changed = true;
             }
             LIFE_EVENT_UPLOAD_FILE
@@ -126,6 +127,7 @@ pub async fn run_life_events_poll(state: &AppState) -> Result<LifeEventsPollSumm
                     pick_code: item.pick_code.clone(),
                     updated_at: item.update_time,
                 }]);
+                let _ = state.catalog_db.invalidate_dir(&item.parent_id);
                 catalog_changed = true;
             }
             _ => {}
@@ -149,6 +151,9 @@ pub async fn run_life_events_poll(state: &AppState) -> Result<LifeEventsPollSumm
             root_id: (!cfg.life_events.sync_root_id.trim().is_empty())
                 .then(|| cfg.life_events.sync_root_id.clone()),
             prune_stale: false,
+            jump_dirs: None,
+            download_subtitles: None,
+            skip_existing_strm: None,
         };
         tokio::spawn(async move {
             if let Err(err) = run_bulk_strm(state_bg, req).await {

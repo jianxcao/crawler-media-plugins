@@ -1,4 +1,4 @@
-//! `pan115_catalog.db`: independent 115 cloud directory cache.
+//! `pan115_catalog.db`: independent 115 cloud directory cache with per-dir sync metadata.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -19,6 +19,14 @@ pub struct CloudEntry {
     pub sha1: String,
     pub pick_code: String,
     pub updated_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirSyncState {
+    pub parent_id: String,
+    pub dir_path: String,
+    pub synced_at: i64,
+    pub item_count: u64,
 }
 
 #[derive(Clone)]
@@ -47,7 +55,13 @@ impl CatalogDb {
              );
              CREATE INDEX IF NOT EXISTS idx_cloud_entries_parent ON cloud_entries(parent_id);
              CREATE INDEX IF NOT EXISTS idx_cloud_entries_path ON cloud_entries(path);
-             CREATE INDEX IF NOT EXISTS idx_cloud_entries_pick ON cloud_entries(pick_code);",
+             CREATE INDEX IF NOT EXISTS idx_cloud_entries_pick ON cloud_entries(pick_code);
+             CREATE TABLE IF NOT EXISTS dir_sync_state (
+                 parent_id TEXT PRIMARY KEY,
+                 dir_path TEXT NOT NULL,
+                 synced_at INTEGER NOT NULL,
+                 item_count INTEGER NOT NULL DEFAULT 0
+             );",
         )?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
@@ -57,34 +71,96 @@ impl CatalogDb {
     pub fn upsert_batch(&self, entries: &[CloudEntry]) -> Result<(), StoreError> {
         let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let tx = conn.transaction()?;
-        {
-            let mut stmt = tx.prepare_cached(
-                "INSERT INTO cloud_entries (file_id, parent_id, name, path, is_dir, size, sha1, pick_code, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-                 ON CONFLICT(file_id) DO UPDATE SET
-                   parent_id = excluded.parent_id,
-                   name = excluded.name,
-                   path = excluded.path,
-                   is_dir = excluded.is_dir,
-                   size = excluded.size,
-                   sha1 = excluded.sha1,
-                   pick_code = excluded.pick_code,
-                   updated_at = excluded.updated_at",
-            )?;
-            for e in entries {
-                stmt.execute(params![
-                    e.file_id,
-                    e.parent_id,
-                    e.name,
-                    e.path,
-                    if e.is_dir { 1i64 } else { 0i64 },
-                    i64::try_from(e.size).unwrap_or(i64::MAX),
-                    e.sha1,
-                    e.pick_code,
-                    e.updated_at,
-                ])?;
-            }
-        }
+        upsert_entries_in_tx(&tx, entries)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Atomically replace all cached children of `parent_id` and record sync metadata.
+    /// Distinguishes an empty synced directory (`item_count = 0`) from an unsynced directory.
+    pub fn replace_children(
+        &self,
+        parent_id: &str,
+        dir_path: &str,
+        entries: &[CloudEntry],
+        synced_at_ms: i64,
+    ) -> Result<(), StoreError> {
+        let pid = normalize_cid(parent_id);
+        let norm_path = if dir_path.trim().is_empty() {
+            "/"
+        } else {
+            dir_path.trim()
+        };
+        let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let tx = conn.transaction()?;
+        tx.execute(
+            "DELETE FROM cloud_entries WHERE parent_id = ?1",
+            params![pid],
+        )?;
+        upsert_entries_in_tx(&tx, entries)?;
+        tx.execute(
+            "INSERT INTO dir_sync_state (parent_id, dir_path, synced_at, item_count)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(parent_id) DO UPDATE SET
+               dir_path = excluded.dir_path,
+               synced_at = excluded.synced_at,
+               item_count = excluded.item_count",
+            params![
+                pid,
+                norm_path,
+                synced_at_ms,
+                i64::try_from(entries.len()).unwrap_or(i64::MAX),
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn get_dir_sync_state(&self, parent_id: &str) -> Result<Option<DirSyncState>, StoreError> {
+        let pid = normalize_cid(parent_id);
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let row = conn
+            .query_row(
+                "SELECT parent_id, dir_path, synced_at, item_count
+                 FROM dir_sync_state WHERE parent_id = ?1",
+                params![pid],
+                |r| {
+                    let count: i64 = r.get(3)?;
+                    Ok(DirSyncState {
+                        parent_id: r.get(0)?,
+                        dir_path: r.get(1)?,
+                        synced_at: r.get(2)?,
+                        item_count: count.max(0) as u64,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    /// Mark a directory stale so the next DB-first listing refreshes from 115.
+    /// Existing `cloud_entries` rows remain intact for offline/prefix fallback until re-synced.
+    pub fn invalidate_dir(&self, parent_id: &str) -> Result<(), StoreError> {
+        let pid = normalize_cid(parent_id);
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        conn.execute(
+            "DELETE FROM dir_sync_state WHERE parent_id = ?1",
+            params![pid],
+        )?;
+        Ok(())
+    }
+
+    pub fn invalidate_all_dirs(&self) -> Result<(), StoreError> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        conn.execute("DELETE FROM dir_sync_state", [])?;
+        Ok(())
+    }
+
+    pub fn clear_all(&self) -> Result<(), StoreError> {
+        let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM cloud_entries", [])?;
+        tx.execute("DELETE FROM dir_sync_state", [])?;
         tx.commit()?;
         Ok(())
     }
@@ -96,6 +172,33 @@ impl CatalogDb {
             params![file_id],
         )?;
         Ok(())
+    }
+
+    /// Update an entry's name and recompute its full path (replacing the last segment).
+    /// Returns the entry's `parent_id` if found so callers can invalidate that directory.
+    pub fn update_entry_name(
+        &self,
+        file_id: &str,
+        new_name: &str,
+        updated_at: i64,
+    ) -> Result<Option<String>, StoreError> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let existing: Option<(String, String)> = conn
+            .query_row(
+                "SELECT parent_id, path FROM cloud_entries WHERE file_id = ?1",
+                params![file_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((parent_id, old_path)) = existing else {
+            return Ok(None);
+        };
+        let new_path = replace_last_segment(&old_path, new_name);
+        conn.execute(
+            "UPDATE cloud_entries SET name = ?2, path = ?3, updated_at = ?4 WHERE file_id = ?1",
+            params![file_id, new_name, new_path, updated_at],
+        )?;
+        Ok(Some(parent_id))
     }
 
     pub fn get_by_id(&self, file_id: &str) -> Result<Option<CloudEntry>, StoreError> {
@@ -112,13 +215,34 @@ impl CatalogDb {
     }
 
     pub fn list_children(&self, parent_id: &str) -> Result<Vec<CloudEntry>, StoreError> {
+        let pid = normalize_cid(parent_id);
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let mut stmt = conn.prepare(
             "SELECT file_id, parent_id, name, path, is_dir, size, sha1, pick_code, updated_at
              FROM cloud_entries WHERE parent_id = ?1 ORDER BY is_dir DESC, name ASC",
         )?;
         let rows = stmt
-            .query_map(params![parent_id], row_to_entry)?
+            .query_map(params![pid], row_to_entry)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn search_entries(&self, keyword: &str, limit: usize) -> Result<Vec<CloudEntry>, StoreError> {
+        let trimmed = keyword.trim();
+        if trimmed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let pattern = format!("%{}%", escape_like(trimmed));
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let mut stmt = conn.prepare(
+            "SELECT file_id, parent_id, name, path, is_dir, size, sha1, pick_code, updated_at
+             FROM cloud_entries
+             WHERE LOWER(name) LIKE LOWER(?1) ESCAPE '\\' OR LOWER(path) LIKE LOWER(?1) ESCAPE '\\'
+             ORDER BY is_dir DESC, path ASC
+             LIMIT ?2",
+        )?;
+        let rows = stmt
+            .query_map(params![pattern, limit.clamp(1, 500) as i64], row_to_entry)?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
     }
@@ -141,12 +265,93 @@ impl CatalogDb {
         Ok(rows)
     }
 
+    /// Return non-directory files under `path_prefix` whose extension matches `exts`.
+    pub fn list_matching_exts_under_prefix(
+        &self,
+        path_prefix: &str,
+        exts: &[String],
+    ) -> Result<Vec<CloudEntry>, StoreError> {
+        if exts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let allowed: std::collections::HashSet<String> = exts
+            .iter()
+            .map(|s| s.trim_start_matches('.').to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let all = self.list_under_prefix(path_prefix)?;
+        Ok(all
+            .into_iter()
+            .filter(|e| {
+                !e.is_dir
+                    && Path::new(&e.name)
+                        .extension()
+                        .and_then(|ext| ext.to_str())
+                        .is_some_and(|ext| allowed.contains(&ext.to_ascii_lowercase()))
+            })
+            .collect())
+    }
+
     pub fn count_entries(&self) -> Result<u64, StoreError> {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let count: i64 =
             conn.query_row("SELECT COUNT(*) FROM cloud_entries", [], |r| r.get(0))?;
         Ok(count.max(0) as u64)
     }
+}
+
+fn upsert_entries_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    entries: &[CloudEntry],
+) -> Result<(), StoreError> {
+    let mut stmt = tx.prepare_cached(
+        "INSERT INTO cloud_entries (file_id, parent_id, name, path, is_dir, size, sha1, pick_code, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+         ON CONFLICT(file_id) DO UPDATE SET
+           parent_id = excluded.parent_id,
+           name = excluded.name,
+           path = excluded.path,
+           is_dir = excluded.is_dir,
+           size = excluded.size,
+           sha1 = excluded.sha1,
+           pick_code = excluded.pick_code,
+           updated_at = excluded.updated_at",
+    )?;
+    for e in entries {
+        stmt.execute(params![
+            e.file_id,
+            normalize_cid(&e.parent_id),
+            e.name,
+            e.path,
+            if e.is_dir { 1i64 } else { 0i64 },
+            i64::try_from(e.size).unwrap_or(i64::MAX),
+            e.sha1,
+            e.pick_code,
+            e.updated_at,
+        ])?;
+    }
+    Ok(())
+}
+
+fn normalize_cid(cid: &str) -> &str {
+    let trimmed = cid.trim();
+    if trimmed.is_empty() { "0" } else { trimmed }
+}
+
+fn replace_last_segment(old_path: &str, new_name: &str) -> String {
+    let trimmed = old_path.trim_end_matches('/');
+    match trimmed.rsplit_once('/') {
+        Some(("", _)) => format!("/{new_name}"),
+        Some((parent, _)) => format!("{parent}/{new_name}"),
+        None => format!("/{new_name}"),
+    }
+}
+
+fn escape_like(input: &str) -> String {
+    input
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
 }
 
 fn row_to_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<CloudEntry> {
@@ -169,39 +374,108 @@ fn row_to_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<CloudEntry> {
 mod tests {
     use super::*;
 
+    fn mk_entry(id: &str, parent: &str, name: &str, path: &str, is_dir: bool) -> CloudEntry {
+        CloudEntry {
+            file_id: id.into(),
+            parent_id: parent.into(),
+            name: name.into(),
+            path: path.into(),
+            is_dir,
+            size: if is_dir { 0 } else { 1024 },
+            sha1: String::new(),
+            pick_code: if is_dir { String::new() } else { format!("pc_{id}") },
+            updated_at: 10,
+        }
+    }
+
     #[test]
     fn catalog_db_upsert_list_prefix_and_delete() {
         let dir = tempfile::tempdir().unwrap();
         let db = CatalogDb::open(dir.path()).unwrap();
         db.upsert_batch(&[
-            CloudEntry {
-                file_id: "1".into(),
-                parent_id: "0".into(),
-                name: "Movies".into(),
-                path: "/Movies".into(),
-                is_dir: true,
-                size: 0,
-                sha1: String::new(),
-                pick_code: String::new(),
-                updated_at: 10,
-            },
-            CloudEntry {
-                file_id: "2".into(),
-                parent_id: "1".into(),
-                name: "Demo.mkv".into(),
-                path: "/Movies/Demo.mkv".into(),
-                is_dir: false,
-                size: 1234,
-                sha1: "AABB".into(),
-                pick_code: "pc123".into(),
-                updated_at: 20,
-            },
+            mk_entry("1", "0", "Movies", "/Movies", true),
+            mk_entry("2", "1", "Demo.mkv", "/Movies/Demo.mkv", false),
+            mk_entry("3", "1", "Demo.srt", "/Movies/Demo.srt", false),
         ])
         .unwrap();
-        assert_eq!(db.count_entries().unwrap(), 2);
-        assert_eq!(db.list_children("1").unwrap().len(), 1);
-        assert_eq!(db.list_under_prefix("/Movies").unwrap().len(), 1);
+        assert_eq!(db.count_entries().unwrap(), 3);
+        assert_eq!(db.list_children("1").unwrap().len(), 2);
+        assert_eq!(db.list_under_prefix("/Movies").unwrap().len(), 2);
+        let subs = db
+            .list_matching_exts_under_prefix("/Movies", &["srt".into()])
+            .unwrap();
+        assert_eq!(subs.len(), 1);
+        assert_eq!(subs[0].name, "Demo.srt");
         db.delete_by_id("2").unwrap();
-        assert_eq!(db.count_entries().unwrap(), 1);
+        assert_eq!(db.count_entries().unwrap(), 2);
+    }
+
+    #[test]
+    fn replace_children_removes_deleted_items_and_tracks_empty_dirs() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = CatalogDb::open(dir.path()).unwrap();
+
+        assert!(db.get_dir_sync_state("1").unwrap().is_none());
+
+        db.replace_children(
+            "1",
+            "/Movies",
+            &[
+                mk_entry("10", "1", "A.mkv", "/Movies/A.mkv", false),
+                mk_entry("11", "1", "B.mkv", "/Movies/B.mkv", false),
+            ],
+            1000,
+        )
+        .unwrap();
+        assert_eq!(db.list_children("1").unwrap().len(), 2);
+        let st = db.get_dir_sync_state("1").unwrap().unwrap();
+        assert_eq!(st.synced_at, 1000);
+        assert_eq!(st.item_count, 2);
+
+        // Force refresh sees B removed.
+        db.replace_children(
+            "1",
+            "/Movies",
+            &[mk_entry("10", "1", "A.mkv", "/Movies/A.mkv", false)],
+            2000,
+        )
+        .unwrap();
+        let children = db.list_children("1").unwrap();
+        assert_eq!(children.len(), 1);
+        assert_eq!(children[0].file_id, "10");
+
+        // Empty directory is recorded as synced with item_count = 0.
+        db.replace_children("9", "/Empty", &[], 3000).unwrap();
+        let empty_st = db.get_dir_sync_state("9").unwrap().unwrap();
+        assert_eq!(empty_st.item_count, 0);
+
+        // Invalidate drops sync state while preserving rows.
+        db.invalidate_dir("1").unwrap();
+        assert!(db.get_dir_sync_state("1").unwrap().is_none());
+        assert_eq!(db.list_children("1").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn search_and_update_entry_name_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = CatalogDb::open(dir.path()).unwrap();
+        db.upsert_batch(&[
+            mk_entry("20", "1", "Interstellar.mkv", "/Movies/Interstellar.mkv", false),
+            mk_entry("21", "1", "Dune_2021.mkv", "/Movies/Dune_2021.mkv", false),
+        ])
+        .unwrap();
+
+        let hits = db.search_entries("inter", 10).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].file_id, "20");
+
+        // Underscore must be escaped properly in LIKE.
+        assert_eq!(db.search_entries("Dune_2", 10).unwrap().len(), 1);
+
+        let pid = db.update_entry_name("20", "Interstellar.4K.mkv", 99).unwrap();
+        assert_eq!(pid.as_deref(), Some("1"));
+        let renamed = db.get_by_id("20").unwrap().unwrap();
+        assert_eq!(renamed.name, "Interstellar.4K.mkv");
+        assert_eq!(renamed.path, "/Movies/Interstellar.4K.mkv");
     }
 }

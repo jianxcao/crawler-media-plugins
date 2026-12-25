@@ -23,7 +23,23 @@ pub struct PlayQuery {
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/play/{pick_code}", get(handle_play).head(handle_play))
+        .route(
+            "/api/v1/plugins/{plugin_id}/public/play/{pick_code}",
+            get(handle_public_alias_play).head(handle_public_alias_play),
+        )
         .with_state(state)
+}
+
+async fn handle_public_alias_play(
+    State(state): State<AppState>,
+    Path((plugin_id, pick_code)): Path<(String, String)>,
+    Query(query): Query<PlayQuery>,
+    headers: HeaderMap,
+) -> Response<Body> {
+    if plugin_id != state.env.plugin_id && plugin_id != "cm.pan115" {
+        return (StatusCode::NOT_FOUND, "unknown plugin id").into_response();
+    }
+    handle_play(State(state), Path(pick_code), Query(query), headers).await
 }
 
 async fn handle_play(

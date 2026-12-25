@@ -5,14 +5,21 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use futures_util::StreamExt;
 use reqwest::Client;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use tokio::io::AsyncWriteExt;
 use tokio::sync::RwLock;
 
-use super::cookie::CookieDriver;
+use super::cookie::share::{OfflineTaskResult, ShareFile};
+use super::cookie::{CookieDriver, appver};
 use super::open_api::{OpenApiDriver, OpenTokenState, TokenRefreshedCallback};
-use super::{CheckInOutcome, CloudObject, DownloadLink, DriverError, LifeEventPage, UploadOutcome};
+use super::rate_limit::HostRateLimiter;
+use super::{
+    CheckInOutcome, CloudObject, DownloadLink, DriverError, LifeEventPage, SpaceInfo,
+    UploadOutcome,
+};
 use crate::config::Pan115Config;
 
 #[derive(Clone, Debug, Serialize)]
@@ -24,6 +31,8 @@ pub struct CapabilitySummary {
     pub can_browse: bool,
     pub can_checkin: bool,
     pub can_life_events: bool,
+    pub can_share: bool,
+    pub can_offline: bool,
     pub checkin_note: String,
     pub life_events_note: String,
 }
@@ -77,6 +86,7 @@ pub struct UnifiedDriver {
     cookie: RwLock<Option<Arc<CookieDriver>>>,
     open_api: RwLock<Option<Arc<OpenApiDriver>>>,
     pub link_cache: Arc<LinkCache>,
+    pub rate_limiter: Arc<HostRateLimiter>,
     link_ttl: RwLock<Duration>,
 }
 
@@ -87,6 +97,7 @@ impl UnifiedDriver {
             cookie: RwLock::new(None),
             open_api: RwLock::new(None),
             link_cache: Arc::new(LinkCache::default()),
+            rate_limiter: Arc::new(HostRateLimiter::new(1.5)),
             link_ttl: RwLock::new(Duration::from_secs(600)),
         }
     }
@@ -96,21 +107,29 @@ impl UnifiedDriver {
         cfg: &Pan115Config,
         on_open_refreshed: Option<TokenRefreshedCallback>,
     ) {
-        let next_cookie = (!cfg.cookie.cookie.trim().is_empty())
-            .then(|| Arc::new(CookieDriver::new(self.client.clone(), cfg.cookie.cookie.trim().to_string())));
+        self.rate_limiter.set_qps(cfg.qps);
+        let next_cookie = (!cfg.cookie.cookie.trim().is_empty()).then(|| {
+            Arc::new(
+                CookieDriver::new(self.client.clone(), cfg.cookie.cookie.trim().to_string())
+                    .with_rate_limiter(self.rate_limiter.clone()),
+            )
+        });
         let has_open = !cfg.open_api.access_token.trim().is_empty()
             || !cfg.open_api.refresh_token.trim().is_empty();
         let next_open = has_open.then(|| {
-            Arc::new(OpenApiDriver::new(
-                self.client.clone(),
-                cfg.open_api.app_id.clone(),
-                OpenTokenState {
-                    access_token: cfg.open_api.access_token.clone(),
-                    refresh_token: cfg.open_api.refresh_token.clone(),
-                    expires_at: cfg.open_api.token_expires_at,
-                },
-                on_open_refreshed,
-            ))
+            Arc::new(
+                OpenApiDriver::new(
+                    self.client.clone(),
+                    cfg.open_api.app_id.clone(),
+                    OpenTokenState {
+                        access_token: cfg.open_api.access_token.clone(),
+                        refresh_token: cfg.open_api.refresh_token.clone(),
+                        expires_at: cfg.open_api.token_expires_at,
+                    },
+                    on_open_refreshed,
+                )
+                .with_rate_limiter(self.rate_limiter.clone()),
+            )
         });
         *self.cookie.write().await = next_cookie;
         *self.open_api.write().await = next_open;
@@ -140,6 +159,8 @@ impl UnifiedDriver {
             can_browse: any,
             can_checkin: has_cookie,
             can_life_events: has_cookie,
+            can_share: has_cookie,
+            can_offline: has_cookie,
             checkin_note: if has_cookie {
                 "就绪（需移动端/Android/TV Cookie）".into()
             } else {
@@ -193,6 +214,30 @@ impl UnifiedDriver {
         Err(DriverError::NotConfigured("no 115 credentials"))
     }
 
+    pub async fn move_files(&self, to_cid: &str, file_ids: &[String]) -> Result<(), DriverError> {
+        let c = self.cookie.read().await.clone();
+        if let Some(drv) = c {
+            return drv.move_files(to_cid, file_ids).await;
+        }
+        let o = self.open_api.read().await.clone();
+        if let Some(drv) = o {
+            return drv.move_files(to_cid, file_ids).await;
+        }
+        Err(DriverError::NotConfigured("no 115 credentials"))
+    }
+
+    pub async fn copy_files(&self, to_cid: &str, file_ids: &[String]) -> Result<(), DriverError> {
+        let c = self.cookie.read().await.clone();
+        if let Some(drv) = c {
+            return drv.copy_files(to_cid, file_ids).await;
+        }
+        let o = self.open_api.read().await.clone();
+        if let Some(drv) = o {
+            return drv.copy_files(to_cid, file_ids).await;
+        }
+        Err(DriverError::NotConfigured("no 115 credentials"))
+    }
+
     pub async fn delete(&self, file_ids: &[String]) -> Result<(), DriverError> {
         let c = self.cookie.read().await.clone();
         if let Some(drv) = c {
@@ -201,6 +246,18 @@ impl UnifiedDriver {
         let o = self.open_api.read().await.clone();
         if let Some(drv) = o {
             return drv.delete(file_ids).await;
+        }
+        Err(DriverError::NotConfigured("no 115 credentials"))
+    }
+
+    pub async fn space_info(&self) -> Result<SpaceInfo, DriverError> {
+        let o = self.open_api.read().await.clone();
+        if let Some(drv) = o {
+            return drv.space_info().await;
+        }
+        let c = self.cookie.read().await.clone();
+        if let Some(drv) = c {
+            return drv.space_info().await;
         }
         Err(DriverError::NotConfigured("no 115 credentials"))
     }
@@ -246,6 +303,39 @@ impl UnifiedDriver {
         Ok(link)
     }
 
+    /// Download a small file (e.g. subtitle companion) atomically using a matching browser UA.
+    pub async fn download_to_file(
+        &self,
+        pick_code: &str,
+        dest_path: &Path,
+    ) -> Result<u64, DriverError> {
+        let ua = appver::browser_user_agent();
+        let link = self.resolve_download_link(pick_code, &ua).await?;
+        if let Some(parent) = dest_path.parent() {
+            tokio::fs::create_dir_all(parent).await?;
+        }
+        let resp = self
+            .client
+            .get(&link.url)
+            .header(reqwest::header::USER_AGENT, ua)
+            .send()
+            .await?
+            .error_for_status()?;
+        let tmp_path = dest_path.with_extension(format!("part.{}", uuid::Uuid::new_v4()));
+        let mut file = tokio::fs::File::create(&tmp_path).await?;
+        let mut stream = resp.bytes_stream();
+        let mut written = 0u64;
+        while let Some(chunk) = stream.next().await {
+            let bytes = chunk?;
+            file.write_all(&bytes).await?;
+            written += bytes.len() as u64;
+        }
+        file.flush().await?;
+        drop(file);
+        tokio::fs::rename(&tmp_path, dest_path).await?;
+        Ok(written)
+    }
+
     pub async fn run_checkin(&self) -> Result<CheckInOutcome, DriverError> {
         let c = self.cookie.read().await.clone();
         match c {
@@ -277,6 +367,49 @@ impl UnifiedDriver {
             Some(drv) => drv.fetch_life_event_page(app, limit, offset).await,
             None => Err(DriverError::NotConfigured(
                 "生活事件仅支持 Cookie 通道，请先配置 Cookie",
+            )),
+        }
+    }
+
+    pub async fn list_share(
+        &self,
+        share_url: &str,
+        parent_cid: &str,
+    ) -> Result<Vec<ShareFile>, DriverError> {
+        let c = self.cookie.read().await.clone();
+        match c {
+            Some(drv) => drv.list_share(share_url, parent_cid).await,
+            None => Err(DriverError::NotConfigured(
+                "分享解析仅支持 Cookie 通道，请先配置 Cookie",
+            )),
+        }
+    }
+
+    pub async fn save_share(
+        &self,
+        target_cid: &str,
+        share_url: &str,
+        file_ids: &[String],
+    ) -> Result<usize, DriverError> {
+        let c = self.cookie.read().await.clone();
+        match c {
+            Some(drv) => drv.save_share(target_cid, share_url, file_ids).await,
+            None => Err(DriverError::NotConfigured(
+                "分享转存仅支持 Cookie 通道，请先配置 Cookie",
+            )),
+        }
+    }
+
+    pub async fn add_offline_urls(
+        &self,
+        target_cid: &str,
+        urls: &[String],
+    ) -> Result<Vec<OfflineTaskResult>, DriverError> {
+        let c = self.cookie.read().await.clone();
+        match c {
+            Some(drv) => drv.add_offline_urls(target_cid, urls).await,
+            None => Err(DriverError::NotConfigured(
+                "离线下载仅支持 Cookie 通道，请先配置 Cookie",
             )),
         }
     }

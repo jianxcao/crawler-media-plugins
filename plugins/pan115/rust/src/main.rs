@@ -6,6 +6,7 @@ use cm_pan115::http::build_router;
 use cm_pan115::workers::AppState;
 use cm_pan115::workers::checkin::spawn_checkin_scheduler;
 use cm_pan115::workers::life_events::spawn_life_events_poller;
+use cm_pan115::workers::strm_scheduler::spawn_strm_scheduler;
 use crawler_process_plugin_sdk::PluginRuntimeEnv;
 
 #[tokio::main]
@@ -31,6 +32,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let state = AppState::init(env.clone()).await?;
     spawn_checkin_scheduler(state.clone());
     spawn_life_events_poller(state.clone());
+    spawn_strm_scheduler(state.clone());
 
     let router = build_router(state.clone());
     let res = crawler_process_plugin_sdk::serve(&env.listen, router).await;

@@ -49,6 +49,30 @@ pub struct LibraryUploadRule {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct StrmScheduleRule {
+    pub id: String,
+    pub name: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_cache_mode")]
+    pub mode: String,
+    #[serde(default = "default_zero")]
+    pub cloud_cid: String,
+    pub cloud_dir: String,
+    pub output_dir: String,
+    #[serde(default)]
+    pub library_id: String,
+    #[serde(default)]
+    pub root_id: String,
+    #[serde(default)]
+    pub prune_stale: bool,
+    #[serde(default)]
+    pub download_subtitles: bool,
+    #[serde(default = "default_strm_interval_mins")]
+    pub interval_minutes: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct StrmConfig {
     #[serde(default = "default_public_base_url")]
     pub public_base_url: String,
@@ -58,12 +82,20 @@ pub struct StrmConfig {
     pub sign_secret: String,
     #[serde(default = "default_link_cache_ttl_secs")]
     pub link_cache_ttl_secs: u64,
+    #[serde(default = "default_dir_cache_ttl_secs")]
+    pub dir_cache_ttl_secs: u64,
     #[serde(default = "default_media_exts")]
     pub media_exts: Vec<String>,
     #[serde(default = "default_subtitle_exts")]
     pub subtitle_exts: Vec<String>,
     #[serde(default = "default_delete_guard_ratio")]
     pub delete_guard_ratio: f64,
+    #[serde(default)]
+    pub jump_dirs: Vec<String>,
+    #[serde(default)]
+    pub download_subtitles: bool,
+    #[serde(default = "default_true")]
+    pub skip_existing_strm: bool,
 }
 
 impl Default for StrmConfig {
@@ -73,9 +105,13 @@ impl Default for StrmConfig {
             play_mode: PlayMode::Redirect,
             sign_secret: default_sign_secret(),
             link_cache_ttl_secs: default_link_cache_ttl_secs(),
+            dir_cache_ttl_secs: default_dir_cache_ttl_secs(),
             media_exts: default_media_exts(),
             subtitle_exts: default_subtitle_exts(),
             delete_guard_ratio: default_delete_guard_ratio(),
+            jump_dirs: Vec::new(),
+            download_subtitles: false,
+            skip_existing_strm: true,
         }
     }
 }
@@ -138,6 +174,8 @@ pub struct Pan115Config {
     #[serde(default)]
     pub strm: StrmConfig,
     #[serde(default)]
+    pub strm_schedules: Vec<StrmScheduleRule>,
+    #[serde(default)]
     pub upload_rules: Vec<LibraryUploadRule>,
     #[serde(default)]
     pub checkin: CheckInConfig,
@@ -156,6 +194,7 @@ pub struct Pan115ConfigSummary {
     pub has_open_tokens: bool,
     pub open_token_expires_at: i64,
     pub strm: StrmConfigPublic,
+    pub strm_schedules: Vec<StrmScheduleRule>,
     pub upload_rules: Vec<LibraryUploadRule>,
     pub checkin: CheckInConfig,
     pub life_events: LifeEventsConfig,
@@ -168,9 +207,13 @@ pub struct StrmConfigPublic {
     pub play_mode: PlayMode,
     pub has_sign_secret: bool,
     pub link_cache_ttl_secs: u64,
+    pub dir_cache_ttl_secs: u64,
     pub media_exts: Vec<String>,
     pub subtitle_exts: Vec<String>,
     pub delete_guard_ratio: f64,
+    pub jump_dirs: Vec<String>,
+    pub download_subtitles: bool,
+    pub skip_existing_strm: bool,
 }
 
 impl Pan115Config {
@@ -215,6 +258,7 @@ impl Pan115Config {
                 sign_secret: generate_secret_hex(),
                 ..StrmConfig::default()
             },
+            strm_schedules: Vec::new(),
             upload_rules: Vec::new(),
             checkin: CheckInConfig::default(),
             life_events: LifeEventsConfig::default(),
@@ -260,10 +304,15 @@ impl Pan115Config {
                 play_mode: self.strm.play_mode,
                 has_sign_secret: !self.strm.sign_secret.trim().is_empty(),
                 link_cache_ttl_secs: self.strm.link_cache_ttl_secs,
+                dir_cache_ttl_secs: self.strm.dir_cache_ttl_secs,
                 media_exts: self.strm.media_exts.clone(),
                 subtitle_exts: self.strm.subtitle_exts.clone(),
                 delete_guard_ratio: self.strm.delete_guard_ratio,
+                jump_dirs: self.strm.jump_dirs.clone(),
+                download_subtitles: self.strm.download_subtitles,
+                skip_existing_strm: self.strm.skip_existing_strm,
             },
+            strm_schedules: self.strm_schedules.clone(),
             upload_rules: self.upload_rules.clone(),
             checkin: self.checkin.clone(),
             life_events: self.life_events.clone(),
@@ -304,6 +353,18 @@ fn default_sign_secret() -> String {
 }
 fn default_link_cache_ttl_secs() -> u64 {
     600
+}
+fn default_dir_cache_ttl_secs() -> u64 {
+    3600
+}
+fn default_cache_mode() -> String {
+    "cache".into()
+}
+fn default_zero() -> String {
+    "0".into()
+}
+fn default_strm_interval_mins() -> u64 {
+    120
 }
 fn default_media_exts() -> Vec<String> {
     [

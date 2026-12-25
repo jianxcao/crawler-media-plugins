@@ -13,15 +13,14 @@ use serde::Deserialize;
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::BroadcastStream;
 
-use crate::config::{CheckInConfig, LibraryUploadRule, LifeEventsConfig, PlayMode};
+use crate::config::{
+    CheckInConfig, LibraryUploadRule, LifeEventsConfig, PlayMode, StrmScheduleRule,
+};
 use crate::driver::cookie::qrcode::{QRCODE_APPS, QrCodeAuthClient};
 use crate::driver::open_api::{OpenApiDriver, OpenTokenState};
-use crate::store::CloudEntry;
 use crate::workers::bulk_strm::{BulkStrmRequest, run_bulk_strm};
-use crate::workers::checkin::run_checkin_once;
-use crate::workers::life_events::run_life_events_poll;
 use crate::workers::upload::{ManualUploadRequest, enqueue_manual_upload};
-use crate::workers::{AppState, now_ms};
+use crate::workers::{AppState, build_strm_url, now_ms};
 
 pub fn router(state: AppState) -> Router {
     Router::new()
@@ -37,27 +36,26 @@ pub fn router(state: AppState) -> Router {
         .route("/admin/auth/open/qr/exchange", post(open_qr_exchange))
         .route("/admin/auth/open/refresh", post(open_refresh))
         .route("/admin/cloud/list", get(cloud_list))
+        .route("/admin/cloud/search", get(cloud_search))
+        .route("/admin/cloud/play-url", get(cloud_play_url))
         .route("/admin/cloud/mkdir", post(cloud_mkdir))
         .route("/admin/cloud/rename", post(cloud_rename))
+        .route("/admin/cloud/move", post(cloud_move))
+        .route("/admin/cloud/copy", post(cloud_copy))
         .route("/admin/cloud/delete", post(cloud_delete))
+        .route("/admin/cloud/space", get(cloud_space))
         .route("/admin/cloud/refresh-cache", post(cloud_refresh_cache))
+        .route("/admin/cloud/cache/invalidate", post(cloud_cache_invalidate))
         .route("/admin/uploads", get(list_uploads).post(create_upload))
         .route("/admin/uploads/stream", get(stream_uploads))
         .route("/admin/strm/tasks", get(list_strm_tasks))
         .route("/admin/strm/generate", post(generate_strm))
-        .route("/admin/checkin/status", get(checkin_status))
-        .route("/admin/checkin/run", post(checkin_run))
-        .route("/admin/checkin/history", get(checkin_history))
-        .route("/admin/life-events/status", get(life_events_status))
-        .route("/admin/life-events/enable", post(life_events_enable))
-        .route("/admin/life-events/poll", post(life_events_poll))
-        .route("/admin/life-events/list", get(life_events_list))
         .with_state(state)
 }
 
-type ApiResult = Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)>;
+pub(super) type ApiResult = Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)>;
 
-fn err_json(status: StatusCode, msg: impl ToString) -> (StatusCode, Json<serde_json::Value>) {
+pub(super) fn err_json(status: StatusCode, msg: impl ToString) -> (StatusCode, Json<serde_json::Value>) {
     (status, Json(serde_json::json!({ "error": msg.to_string() })))
 }
 
@@ -110,11 +108,21 @@ pub struct UpdateConfigRequest {
     #[serde(default)]
     pub link_cache_ttl_secs: Option<u64>,
     #[serde(default)]
+    pub dir_cache_ttl_secs: Option<u64>,
+    #[serde(default)]
     pub media_exts: Option<Vec<String>>,
     #[serde(default)]
     pub subtitle_exts: Option<Vec<String>>,
     #[serde(default)]
     pub delete_guard_ratio: Option<f64>,
+    #[serde(default)]
+    pub jump_dirs: Option<Vec<String>>,
+    #[serde(default)]
+    pub download_subtitles: Option<bool>,
+    #[serde(default)]
+    pub skip_existing_strm: Option<bool>,
+    #[serde(default)]
+    pub strm_schedules: Option<Vec<StrmScheduleRule>>,
     #[serde(default)]
     pub upload_rules: Option<Vec<LibraryUploadRule>>,
     #[serde(default)]
@@ -148,6 +156,9 @@ pub async fn update_config(
     if let Some(ttl) = req.link_cache_ttl_secs {
         next.strm.link_cache_ttl_secs = ttl.clamp(30, 86400);
     }
+    if let Some(dir_ttl) = req.dir_cache_ttl_secs {
+        next.strm.dir_cache_ttl_secs = dir_ttl.clamp(30, 604800);
+    }
     if let Some(exts) = req.media_exts {
         next.strm.media_exts = exts;
     }
@@ -156,6 +167,18 @@ pub async fn update_config(
     }
     if let Some(ratio) = req.delete_guard_ratio {
         next.strm.delete_guard_ratio = ratio.clamp(0.01, 1.0);
+    }
+    if let Some(jump) = req.jump_dirs {
+        next.strm.jump_dirs = jump;
+    }
+    if let Some(dl_subs) = req.download_subtitles {
+        next.strm.download_subtitles = dl_subs;
+    }
+    if let Some(skip) = req.skip_existing_strm {
+        next.strm.skip_existing_strm = skip;
+    }
+    if let Some(schedules) = req.strm_schedules {
+        next.strm_schedules = schedules;
     }
     if let Some(rules) = req.upload_rules {
         next.upload_rules = rules;
@@ -394,10 +417,12 @@ struct CloudListQuery {
     #[serde(default)]
     parent_path: String,
     #[serde(default)]
+    force: bool,
+    #[serde(default)]
     source: String,
 }
 
-fn default_zero() -> String {
+pub(super) fn default_zero() -> String {
     "0".into()
 }
 
@@ -407,43 +432,80 @@ async fn cloud_list(State(state): State<AppState>, Query(q): Query<CloudListQuer
             .catalog_db
             .list_children(&q.cid)
             .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-        return Ok(Json(serde_json::json!({ "source": "db", "items": items })));
+        let synced_at = state
+            .catalog_db
+            .get_dir_sync_state(&q.cid)
+            .ok()
+            .flatten()
+            .map(|s| s.synced_at)
+            .unwrap_or(0);
+        return Ok(Json(serde_json::json!({
+            "source": "db",
+            "synced_at": synced_at,
+            "items": items,
+        })));
     }
-    let objs = state
-        .driver
-        .list(&q.cid)
+    let force = q.force || q.source.eq_ignore_ascii_case("api");
+    let ttl = state.config.read().await.strm.dir_cache_ttl_secs;
+    let listing = state
+        .dir_cache
+        .list_dir(&state.driver, &state.catalog_db, &q.cid, &q.parent_path, force, ttl)
         .await
         .map_err(|e| err_json(StatusCode::BAD_GATEWAY, e))?;
-    let now = now_ms();
-    let base = q.parent_path.trim_end_matches('/');
-    let entries: Vec<CloudEntry> = objs
-        .into_iter()
-        .map(|o| {
-            let path = if base.is_empty() || base == "/" {
-                format!("/{}", o.name)
-            } else {
-                format!("{base}/{}", o.name)
-            };
-            CloudEntry {
-                file_id: o.id,
-                parent_id: o.parent_id,
-                name: o.name,
-                path,
-                is_dir: o.is_dir,
-                size: o.size,
-                sha1: o.sha1,
-                pick_code: o.pick_code,
-                updated_at: if o.updated_at > 0 { o.updated_at } else { now },
-            }
-        })
-        .collect();
-    let _ = state.catalog_db.upsert_batch(&entries);
-    Ok(Json(serde_json::json!({ "source": "api", "items": entries })))
+    Ok(Json(serde_json::json!({
+        "source": listing.source,
+        "synced_at": listing.synced_at,
+        "stale_ttl_secs": listing.stale_ttl_secs,
+        "items": listing.items,
+    })))
+}
+
+#[derive(Deserialize)]
+struct CloudSearchQuery {
+    #[serde(default)]
+    q: String,
+    limit: Option<usize>,
+}
+
+async fn cloud_search(State(state): State<AppState>, Query(q): Query<CloudSearchQuery>) -> ApiResult {
+    let items = state
+        .catalog_db
+        .search_entries(&q.q, q.limit.unwrap_or(100))
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(serde_json::json!({ "items": items })))
+}
+
+#[derive(Deserialize)]
+struct PlayUrlQuery {
+    #[serde(default)]
+    pick_code: String,
+}
+
+async fn cloud_play_url(State(state): State<AppState>, Query(q): Query<PlayUrlQuery>) -> ApiResult {
+    let pick_code = q.pick_code.trim();
+    if pick_code.is_empty() {
+        return Err(err_json(StatusCode::BAD_REQUEST, "pick_code is required"));
+    }
+    let cfg = state.config.read().await.clone();
+    let url = build_strm_url(
+        &cfg.strm.public_base_url,
+        &state.env.plugin_id,
+        &cfg.strm.sign_secret,
+        pick_code,
+    );
+    Ok(Json(serde_json::json!({
+        "pick_code": pick_code,
+        "url": url,
+        "redirect_url": format!("{url}&mode=redirect"),
+        "proxy_url": format!("{url}&mode=proxy"),
+    })))
 }
 
 #[derive(Deserialize)]
 struct MkdirReq {
     path: String,
+    #[serde(default)]
+    parent_cid: String,
 }
 
 async fn cloud_mkdir(State(state): State<AppState>, Json(req): Json<MkdirReq>) -> ApiResult {
@@ -452,6 +514,11 @@ async fn cloud_mkdir(State(state): State<AppState>, Json(req): Json<MkdirReq>) -
         .mkdirs(&req.path)
         .await
         .map_err(|e| err_json(StatusCode::BAD_GATEWAY, e))?;
+    if req.parent_cid.trim().is_empty() {
+        state.dir_cache.invalidate_all(&state.catalog_db);
+    } else {
+        state.dir_cache.mark_dir_dirty(&state.catalog_db, &req.parent_cid);
+    }
     Ok(Json(serde_json::json!({ "ok": true, "cid": cid })))
 }
 
@@ -467,12 +534,62 @@ async fn cloud_rename(State(state): State<AppState>, Json(req): Json<RenameReq>)
         .rename(&req.file_id, &req.new_name)
         .await
         .map_err(|e| err_json(StatusCode::BAD_GATEWAY, e))?;
+    if let Ok(Some(pid)) = state
+        .catalog_db
+        .update_entry_name(&req.file_id, &req.new_name, now_ms())
+    {
+        state.dir_cache.mark_dir_dirty(&state.catalog_db, &pid);
+    }
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct MoveReq {
+    file_ids: Vec<String>,
+    to_cid: String,
+    #[serde(default)]
+    from_cid: String,
+}
+
+async fn cloud_move(State(state): State<AppState>, Json(req): Json<MoveReq>) -> ApiResult {
+    state
+        .driver
+        .move_files(&req.to_cid, &req.file_ids)
+        .await
+        .map_err(|e| err_json(StatusCode::BAD_GATEWAY, e))?;
+    for id in &req.file_ids {
+        let _ = state.catalog_db.delete_by_id(id);
+    }
+    if req.from_cid.trim().is_empty() {
+        state.dir_cache.invalidate_all(&state.catalog_db);
+    } else {
+        state.dir_cache.mark_dir_dirty(&state.catalog_db, &req.from_cid);
+        state.dir_cache.mark_dir_dirty(&state.catalog_db, &req.to_cid);
+    }
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct CopyReq {
+    file_ids: Vec<String>,
+    to_cid: String,
+}
+
+async fn cloud_copy(State(state): State<AppState>, Json(req): Json<CopyReq>) -> ApiResult {
+    state
+        .driver
+        .copy_files(&req.to_cid, &req.file_ids)
+        .await
+        .map_err(|e| err_json(StatusCode::BAD_GATEWAY, e))?;
+    state.dir_cache.mark_dir_dirty(&state.catalog_db, &req.to_cid);
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
 #[derive(Deserialize)]
 struct DeleteReq {
     file_ids: Vec<String>,
+    #[serde(default)]
+    parent_cid: String,
 }
 
 async fn cloud_delete(State(state): State<AppState>, Json(req): Json<DeleteReq>) -> ApiResult {
@@ -484,7 +601,19 @@ async fn cloud_delete(State(state): State<AppState>, Json(req): Json<DeleteReq>)
     for id in &req.file_ids {
         let _ = state.catalog_db.delete_by_id(id);
     }
+    if !req.parent_cid.trim().is_empty() {
+        state.dir_cache.mark_dir_dirty(&state.catalog_db, &req.parent_cid);
+    }
     Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+async fn cloud_space(State(state): State<AppState>) -> ApiResult {
+    let info = state
+        .driver
+        .space_info()
+        .await
+        .map_err(|e| err_json(StatusCode::BAD_GATEWAY, e))?;
+    Ok(Json(serde_json::to_value(info).unwrap_or_default()))
 }
 
 async fn cloud_refresh_cache(State(state): State<AppState>) -> Json<serde_json::Value> {
@@ -493,8 +622,31 @@ async fn cloud_refresh_cache(State(state): State<AppState>) -> Json<serde_json::
 }
 
 #[derive(Deserialize)]
-struct LimitQuery {
-    limit: Option<usize>,
+struct CacheInvalidateReq {
+    #[serde(default)]
+    cid: Option<String>,
+    #[serde(default)]
+    clear_all: bool,
+}
+
+async fn cloud_cache_invalidate(
+    State(state): State<AppState>,
+    Json(req): Json<CacheInvalidateReq>,
+) -> Json<serde_json::Value> {
+    if req.clear_all {
+        let _ = state.catalog_db.clear_all();
+        state.dir_cache.invalidate_all(&state.catalog_db);
+    } else if let Some(cid) = req.cid.as_deref().filter(|s| !s.trim().is_empty()) {
+        state.dir_cache.mark_dir_dirty(&state.catalog_db, cid);
+    } else {
+        state.dir_cache.invalidate_all(&state.catalog_db);
+    }
+    Json(serde_json::json!({ "ok": true }))
+}
+
+#[derive(Deserialize)]
+pub(super) struct LimitQuery {
+    pub(super) limit: Option<usize>,
 }
 
 async fn list_uploads(State(state): State<AppState>, Query(q): Query<LimitQuery>) -> ApiResult {
@@ -547,76 +699,4 @@ async fn generate_strm(
         .await
         .map_err(|e| err_json(StatusCode::BAD_REQUEST, e))?;
     Ok(Json(serde_json::to_value(task).unwrap_or_default()))
-}
-
-async fn checkin_status(State(state): State<AppState>) -> ApiResult {
-    let caps = state.driver.capabilities().await;
-    let cfg = state.config.read().await.checkin.clone();
-    let history = state.state_db.list_checkin_history(10).unwrap_or_default();
-    Ok(Json(serde_json::json!({
-        "supported": caps.can_checkin,
-        "note": caps.checkin_note,
-        "config": cfg,
-        "latest": history.first(),
-        "history": history,
-    })))
-}
-
-async fn checkin_run(State(state): State<AppState>) -> ApiResult {
-    let outcome = run_checkin_once(&state)
-        .await
-        .map_err(|e| err_json(StatusCode::BAD_GATEWAY, e))?;
-    Ok(Json(serde_json::to_value(outcome).unwrap_or_default()))
-}
-
-async fn checkin_history(State(state): State<AppState>, Query(q): Query<LimitQuery>) -> ApiResult {
-    let items = state
-        .state_db
-        .list_checkin_history(q.limit.unwrap_or(30))
-        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    Ok(Json(serde_json::json!({ "items": items })))
-}
-
-async fn life_events_status(State(state): State<AppState>) -> ApiResult {
-    let caps = state.driver.capabilities().await;
-    let cfg = state.config.read().await.life_events.clone();
-    let (cursor, last_poll_at) = state.state_db.life_event_cursor().unwrap_or((0, 0));
-    Ok(Json(serde_json::json!({
-        "supported": caps.can_life_events,
-        "note": caps.life_events_note,
-        "config": cfg,
-        "last_event_id": cursor,
-        "last_poll_at": last_poll_at,
-    })))
-}
-
-async fn life_events_enable(State(state): State<AppState>) -> ApiResult {
-    let app = state.config.read().await.life_events.app.clone();
-    state
-        .driver
-        .enable_life_events(&app)
-        .await
-        .map_err(|e| err_json(StatusCode::BAD_GATEWAY, e))?;
-    let mut next = state.config.read().await.clone();
-    next.life_events.enabled = true;
-    state
-        .save_and_reload_config(next)
-        .await
-        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    Ok(Json(serde_json::json!({ "ok": true })))
-}
-
-async fn life_events_poll(State(state): State<AppState>) -> ApiResult {
-    let summary = run_life_events_poll(&state)
-        .await
-        .map_err(|e| err_json(StatusCode::BAD_GATEWAY, e))?;
-    Ok(Json(serde_json::to_value(summary).unwrap_or_default()))
-}
-
-async fn life_events_list(State(state): State<AppState>, Query(q): Query<LimitQuery>) -> ApiResult {
-    let items = state
-        .state_db
-        .list_life_events(q.limit.unwrap_or(100))
-        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    Ok(Json(serde_json::json!({ "items": items })))
 }

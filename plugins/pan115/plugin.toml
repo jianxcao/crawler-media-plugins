@@ -19,7 +19,7 @@ writable_dir_slots = ["strm_output"]
 
 [process.binaries.darwin-arm64]
 path = "bin/cm-pan115-darwin-arm64"
-sha256 = "0a9620590aeb1bf28ffef810618865340273b65eea7d2f0e777f617f473f4e36"
+sha256 = "310b19dd0c2e9e479f2e28c8bb0644e99617f420653d2a6d42a8c94d8a23d1f7"
 
 [[components]]
 id = "main"

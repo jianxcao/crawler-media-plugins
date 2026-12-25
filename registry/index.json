@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-25T13:35:32.898Z",
+  "generated_at": "2026-12-25T14:54:13.293Z",
   "repository": {
     "id": "official",
     "name": "crawler-media Official Plugins"
@@ -67,7 +67,7 @@
       ],
       "license": "MIT",
       "package_url": "https://raw.githubusercontent.com/jianxcao/crawler-media-plugins/main/dist/cm.pan115-1.0.0.cmplugin",
-      "sha256": "4a3c56940c2d640fa72c624b0b3ac7dd5584e49cd75135b9d6caff4d1942d375",
+      "sha256": "17ade9d4ecf5cc60042edae8991df992eb15e4edc8fb848159f6faac28273379",
       "capabilities": [
         "library:read",
         "events:transfer.completed",
@@ -83,7 +83,7 @@
       "platforms": {
         "darwin-arm64": {
           "package_url": "https://raw.githubusercontent.com/jianxcao/crawler-media-plugins/main/dist/cm.pan115-1.0.0.cmplugin",
-          "sha256": "4a3c56940c2d640fa72c624b0b3ac7dd5584e49cd75135b9d6caff4d1942d375"
+          "sha256": "17ade9d4ecf5cc60042edae8991df992eb15e4edc8fb848159f6faac28273379"
         }
       }
     },

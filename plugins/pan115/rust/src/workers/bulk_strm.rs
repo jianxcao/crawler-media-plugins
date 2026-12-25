@@ -1,4 +1,5 @@
-//! Bulk `.strm` generator (`api` and `db` modes) with `delete_guard_ratio` burst protection.
+//! Bulk `.strm` generator (`cache`, `api`, and `db` modes) with `jump_dirs`,
+//! `skip_existing_strm`, `download_subtitles`, and `delete_guard_ratio`.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -11,6 +12,7 @@ use crate::store::{CloudEntry, StrmTaskRecord};
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct BulkStrmRequest {
+    /// `"cache"` (DB-first, fetches missing/expired dirs), `"api"` (force refresh), or `"db"` (offline).
     #[serde(default = "default_mode")]
     pub mode: String,
     #[serde(default = "default_root_cid")]
@@ -24,10 +26,16 @@ pub struct BulkStrmRequest {
     pub root_id: Option<String>,
     #[serde(default)]
     pub prune_stale: bool,
+    #[serde(default)]
+    pub jump_dirs: Option<Vec<String>>,
+    #[serde(default)]
+    pub download_subtitles: Option<bool>,
+    #[serde(default)]
+    pub skip_existing_strm: Option<bool>,
 }
 
 fn default_mode() -> String {
-    "api".into()
+    "cache".into()
 }
 fn default_root_cid() -> String {
     "0".into()
@@ -65,10 +73,18 @@ pub async fn run_bulk_strm(
 
     let _guard = state.track_job();
     match execute_bulk_strm(&state, &req, &output_dir, &mut task).await {
-        Ok(()) => {
+        Ok(sub_count) => {
             task.status = "completed".into();
             task.updated_at = now_ms();
             let _ = state.state_db.upsert_strm_task(&task);
+            tracing::info!(
+                task_id = %task.id,
+                mode = %task.mode,
+                written = task.written_files,
+                deleted = task.deleted_files,
+                subtitles = sub_count,
+                "bulk strm task completed"
+            );
             Ok(task)
         }
         Err(err) => {
@@ -86,7 +102,7 @@ async fn execute_bulk_strm(
     req: &BulkStrmRequest,
     output_dir: &Path,
     task: &mut StrmTaskRecord,
-) -> Result<(), String> {
+) -> Result<u64, String> {
     let cfg = state.config.read().await.clone();
     let media_exts: HashSet<String> = cfg
         .strm
@@ -94,14 +110,34 @@ async fn execute_bulk_strm(
         .iter()
         .map(|s| s.trim_start_matches('.').to_ascii_lowercase())
         .collect();
+    let jump_dirs: Vec<String> = req
+        .jump_dirs
+        .clone()
+        .unwrap_or_else(|| cfg.strm.jump_dirs.clone())
+        .into_iter()
+        .map(|s| s.trim().trim_matches('/').to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let skip_existing = req.skip_existing_strm.unwrap_or(cfg.strm.skip_existing_strm);
+    let download_subs = req.download_subtitles.unwrap_or(cfg.strm.download_subtitles);
 
-    let entries = if req.mode.eq_ignore_ascii_case("db") {
+    let mode_lower = req.mode.trim().to_ascii_lowercase();
+    let entries = if mode_lower == "db" {
         state
             .catalog_db
             .list_under_prefix(&req.cloud_dir)
             .map_err(|e| format!("catalog_db query failed: {e}"))?
     } else {
-        crawl_and_cache(state, &req.cloud_cid, &req.cloud_dir).await?
+        let force = mode_lower == "api";
+        crawl_via_dir_cache(
+            state,
+            &req.cloud_cid,
+            &req.cloud_dir,
+            force,
+            cfg.strm.dir_cache_ttl_secs,
+            &jump_dirs,
+        )
+        .await?
     };
 
     let prefix = req.cloud_dir.trim_end_matches('/');
@@ -112,6 +148,9 @@ async fn execute_bulk_strm(
 
     for entry in entries {
         if entry.is_dir || entry.pick_code.trim().is_empty() {
+            continue;
+        }
+        if should_skip_path(&entry.path, &jump_dirs) {
             continue;
         }
         if !has_allowed_ext(&entry.name, &media_exts) {
@@ -128,6 +167,10 @@ async fn execute_bulk_strm(
         }
         let strm_rel = replace_ext_with_strm(rel);
         let target_path = output_dir.join(&strm_rel);
+        expected_rel_paths.insert(strm_rel.clone());
+        if skip_existing && target_path.exists() {
+            continue;
+        }
         if let Some(parent) = target_path.parent() {
             tokio::fs::create_dir_all(parent)
                 .await
@@ -139,10 +182,10 @@ async fn execute_bulk_strm(
             &cfg.strm.sign_secret,
             &entry.pick_code,
         );
-        write_strm_if_changed(&target_path, &url).await?;
-        expected_rel_paths.insert(strm_rel.clone());
-        refresh_paths.push(strm_rel);
-        written += 1;
+        if write_strm_if_changed(&target_path, &url).await? {
+            refresh_paths.push(strm_rel);
+            written += 1;
+        }
     }
 
     task.total_files = total;
@@ -155,6 +198,19 @@ async fn execute_bulk_strm(
         task.deleted_files = deleted;
     }
 
+    let mut subs_downloaded = 0u64;
+    if download_subs {
+        subs_downloaded = download_companion_subtitles(
+            state,
+            &req.cloud_dir,
+            output_dir,
+            &cfg.strm.subtitle_exts,
+            &jump_dirs,
+            skip_existing,
+        )
+        .await;
+    }
+
     if let Some(lib_id) = req.library_id.as_deref().filter(|s| !s.trim().is_empty())
         && !refresh_paths.is_empty()
     {
@@ -165,13 +221,16 @@ async fn execute_bulk_strm(
             relative_paths: refresh_paths,
         }));
     }
-    Ok(())
+    Ok(subs_downloaded)
 }
 
-async fn crawl_and_cache(
+async fn crawl_via_dir_cache(
     state: &AppState,
     root_cid: &str,
     cloud_dir: &str,
+    force: bool,
+    ttl_secs: u64,
+    jump_dirs: &[String],
 ) -> Result<Vec<CloudEntry>, String> {
     let base = if cloud_dir.trim().is_empty() {
         "/".to_string()
@@ -180,48 +239,93 @@ async fn crawl_and_cache(
     };
     let mut stack = vec![(root_cid.to_string(), base)];
     let mut all_files = Vec::new();
-    let mut batch = Vec::new();
-    let now = now_ms();
 
     while let Some((cid, dir_path)) = stack.pop() {
-        let objects = state
-            .driver
-            .list(&cid)
+        if should_skip_path(&dir_path, jump_dirs) {
+            continue;
+        }
+        let listing = state
+            .dir_cache
+            .list_dir(&state.driver, &state.catalog_db, &cid, &dir_path, force, ttl_secs)
             .await
             .map_err(|e| format!("list cid={cid} failed: {e}"))?;
-        for obj in objects {
-            let full_path = if dir_path == "/" || dir_path.is_empty() {
-                format!("/{}", obj.name)
-            } else {
-                format!("{dir_path}/{}", obj.name)
-            };
-            let entry = CloudEntry {
-                file_id: obj.id.clone(),
-                parent_id: obj.parent_id.clone(),
-                name: obj.name,
-                path: full_path.clone(),
-                is_dir: obj.is_dir,
-                size: obj.size,
-                sha1: obj.sha1,
-                pick_code: obj.pick_code,
-                updated_at: if obj.updated_at > 0 { obj.updated_at } else { now },
-            };
-            if entry.is_dir {
-                stack.push((entry.file_id.clone(), full_path));
-            } else {
-                all_files.push(entry.clone());
+        for entry in listing.items {
+            if should_skip_path(&entry.path, jump_dirs) {
+                continue;
             }
-            batch.push(entry);
-            if batch.len() >= 200 {
-                let _ = state.catalog_db.upsert_batch(&batch);
-                batch.clear();
+            if entry.is_dir {
+                stack.push((entry.file_id.clone(), entry.path.clone()));
+            } else {
+                all_files.push(entry);
             }
         }
     }
-    if !batch.is_empty() {
-        let _ = state.catalog_db.upsert_batch(&batch);
-    }
     Ok(all_files)
+}
+
+async fn download_companion_subtitles(
+    state: &AppState,
+    cloud_dir: &str,
+    output_dir: &Path,
+    subtitle_exts: &[String],
+    jump_dirs: &[String],
+    skip_existing: bool,
+) -> u64 {
+    let subs = match state
+        .catalog_db
+        .list_matching_exts_under_prefix(cloud_dir, subtitle_exts)
+    {
+        Ok(list) => list,
+        Err(err) => {
+            tracing::warn!(error = %err, "failed to query subtitle entries from catalog_db");
+            return 0;
+        }
+    };
+    let prefix = cloud_dir.trim_end_matches('/');
+    let mut downloaded = 0u64;
+    for sub in subs {
+        if sub.pick_code.trim().is_empty() || should_skip_path(&sub.path, jump_dirs) {
+            continue;
+        }
+        let rel = sub
+            .path
+            .strip_prefix(prefix)
+            .unwrap_or(&sub.path)
+            .trim_start_matches('/');
+        if rel.is_empty() {
+            continue;
+        }
+        let dest = output_dir.join(rel);
+        if skip_existing && dest.exists() {
+            continue;
+        }
+        match state.driver.download_to_file(&sub.pick_code, &dest).await {
+            Ok(_) => downloaded += 1,
+            Err(err) => {
+                tracing::warn!(path = %sub.path, error = %err, "subtitle download failed");
+            }
+        }
+    }
+    downloaded
+}
+
+pub fn should_skip_path(path: &str, jump_dirs: &[String]) -> bool {
+    if jump_dirs.is_empty() {
+        return false;
+    }
+    let norm = path.trim().trim_matches('/').to_ascii_lowercase();
+    if norm.is_empty() {
+        return false;
+    }
+    for rule in jump_dirs {
+        if norm == *rule || norm.starts_with(&format!("{rule}/")) {
+            return true;
+        }
+        if !rule.contains('/') && norm.split('/').any(|seg| seg == rule) {
+            return true;
+        }
+    }
+    false
 }
 
 fn has_allowed_ext(name: &str, exts: &HashSet<String>) -> bool {
@@ -241,12 +345,12 @@ fn replace_ext_with_strm(rel: &str) -> String {
     out
 }
 
-async fn write_strm_if_changed(path: &Path, url: &str) -> Result<(), String> {
+async fn write_strm_if_changed(path: &Path, url: &str) -> Result<bool, String> {
     let content = format!("{url}\n");
     if let Ok(existing) = tokio::fs::read_to_string(path).await
         && existing == content
     {
-        return Ok(());
+        return Ok(false);
     }
     let tmp = path.with_extension(format!("strm.tmp.{}", uuid::Uuid::new_v4()));
     tokio::fs::write(&tmp, content.as_bytes())
@@ -255,7 +359,7 @@ async fn write_strm_if_changed(path: &Path, url: &str) -> Result<(), String> {
     tokio::fs::rename(&tmp, path)
         .await
         .map_err(|e| format!("rename {} failed: {e}", path.display()))?;
-    Ok(())
+    Ok(true)
 }
 
 async fn prune_stale_strm_files(
@@ -318,4 +422,17 @@ async fn collect_strm_files(base: &Path, cur: &Path) -> Result<Vec<(String, Path
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn should_skip_path_matches_segment_and_prefix() {
+        let rules = vec!["temp".to_string(), "movies/trailers".to_string()];
+        assert!(should_skip_path("/Movies/temp/clip.mkv", &rules));
+        assert!(should_skip_path("/Movies/Trailers/t1.mkv", &rules));
+        assert!(!should_skip_path("/Movies/Dune/Dune.mkv", &rules));
+    }
 }

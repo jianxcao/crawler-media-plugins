@@ -4,16 +4,31 @@ import { useCallback, useEffect, useState } from "react";
 import type { PluginSurfaceProps } from "@crawler-media/plugin-ui-sdk";
 import { Card, StatBadge, StatusPill } from "@crawler-media/plugin-ui-kit";
 
-import { type OverviewResponse, fetchOverview } from "./api";
+import {
+  type OverviewResponse,
+  type SpaceInfo,
+  fetchCloudSpace,
+  fetchOverview,
+  formatBytes,
+} from "./api";
 
 export default function Pan115Dashboard({ host }: PluginSurfaceProps) {
   const [data, setData] = useState<OverviewResponse | null>(null);
+  const [space, setSpace] = useState<SpaceInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setError(null);
     try {
-      setData(await fetchOverview(host));
+      const ov = await fetchOverview(host);
+      setData(ov);
+      if (ov.capabilities.can_browse) {
+        fetchCloudSpace(host)
+          .then(setSpace)
+          .catch(() => setSpace(null));
+      } else {
+        setSpace(null);
+      }
     } catch (err) {
       setError((err as Error).message || "无法连接 115 插件进程");
     }
@@ -26,7 +41,7 @@ export default function Pan115Dashboard({ host }: PluginSurfaceProps) {
   return (
     <Card
       title="115 网盘 STRM"
-      description="独立进程运行 · Cookie + Open API 统一驱动"
+      description="独立进程运行 · Cookie + Open API 统一驱动 · DB 优先目录缓存"
       actions={
         <div className="cm-p115-row">
           {data ? (
@@ -53,6 +68,15 @@ export default function Pan115Dashboard({ host }: PluginSurfaceProps) {
         <div className="cm-p115-error">{error}</div>
       ) : data ? (
         <div className="cm-p115-grid">
+          <StatBadge
+            label="网盘空间"
+            value={space && space.total_bytes > 0 ? formatBytes(space.used_bytes) : "—"}
+            hint={
+              space && space.total_bytes > 0
+                ? `总容量 ${formatBytes(space.total_bytes)}`
+                : undefined
+            }
+          />
           <StatBadge label="云盘目录缓存" value={String(data.stats.catalog_entries)} />
           <StatBadge label="待宿主确认动作" value={String(data.stats.pending_actions)} />
           <StatBadge
