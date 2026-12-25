@@ -33,14 +33,31 @@ export default defineConfig({
       react: path.dirname(rootRequire.resolve("react/package.json")),
       "react-dom": path.dirname(rootRequire.resolve("react-dom/package.json")),
       "@crawler-media/plugin-ui-sdk": path.join(repoRoot, "packages/plugin-ui-sdk/src/index.ts"),
+      "@crawler-media/plugin-ui-kit/style.css": path.join(repoRoot, "packages/plugin-ui-kit/src/style.css"),
       "@crawler-media/plugin-ui-kit": path.join(repoRoot, "packages/plugin-ui-kit/src/index.tsx"),
     },
   },
-  plugins: [react()],
+  plugins: [
+    react(),
+    {
+      name: "pan115-standalone-root-rewrite",
+      configureServer(server) {
+        server.middlewares.use((req, _res, next) => {
+          if (req.url === "/" || req.url === "/index.html") {
+            req.url = "/standalone.html";
+          }
+          next();
+        });
+      },
+    },
+  ],
   server: {
     host: "127.0.0.1",
     port: uiPort,
     open: false,
+    fs: {
+      allow: [repoRoot],
+    },
     proxy,
   },
 });

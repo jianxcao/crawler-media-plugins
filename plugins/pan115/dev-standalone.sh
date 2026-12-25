@@ -50,7 +50,7 @@ if ! curl -fsS "${BACKEND_URL}/healthz" >/dev/null 2>&1; then
   exit 1
 fi
 
-echo "[pan115-standalone] UI: http://127.0.0.1:${UI_PORT}/standalone.html"
+echo "[pan115-standalone] UI: http://127.0.0.1:${UI_PORT}/"
 PAN115_BACKEND_URL="${BACKEND_URL}" \
 PAN115_UI_PORT="${UI_PORT}" \
 node "${REPO_ROOT}/node_modules/vite/bin/vite.js" \

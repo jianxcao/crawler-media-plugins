@@ -1,4 +1,4 @@
-import "../../../packages/plugin-ui-kit/src/style.css";
+import "../../../../packages/plugin-ui-kit/src/style.css";
 import "./style.css";
 
 import { useEffect, useMemo, useState } from "react";
