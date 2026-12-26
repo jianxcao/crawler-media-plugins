@@ -24,6 +24,8 @@ pub fn router(state: AppState) -> Router {
         .route("/admin/life-events/disable", post(life_events_disable))
         .route("/admin/life-events/poll", post(life_events_poll))
         .route("/admin/life-events/list", get(life_events_list))
+        .route("/admin/logs", get(plugin_logs_list))
+        .route("/admin/logs/clear", post(plugin_logs_clear))
         .with_state(state)
 }
 
@@ -158,4 +160,30 @@ async fn life_events_list(State(state): State<AppState>, Query(q): Query<LimitQu
         .list_life_events(q.limit.unwrap_or(100))
         .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(Json(serde_json::json!({ "items": items })))
+}
+
+#[derive(Deserialize)]
+struct PluginLogsQuery {
+    limit: Option<usize>,
+    level: Option<String>,
+    q: Option<String>,
+    since_id: Option<u64>,
+}
+
+async fn plugin_logs_list(
+    State(state): State<AppState>,
+    Query(q): Query<PluginLogsQuery>,
+) -> ApiResult {
+    let res = state.log_buffer.query(
+        q.limit.unwrap_or(200),
+        q.level.as_deref(),
+        q.q.as_deref(),
+        q.since_id,
+    );
+    Ok(Json(serde_json::to_value(res).unwrap_or_default()))
+}
+
+async fn plugin_logs_clear(State(state): State<AppState>) -> ApiResult {
+    state.log_buffer.clear();
+    Ok(Json(serde_json::json!({ "ok": true })))
 }

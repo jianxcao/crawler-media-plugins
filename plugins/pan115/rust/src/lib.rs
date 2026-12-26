@@ -3,5 +3,6 @@
 pub mod config;
 pub mod driver;
 pub mod http;
+pub mod log_buffer;
 pub mod store;
 pub mod workers;

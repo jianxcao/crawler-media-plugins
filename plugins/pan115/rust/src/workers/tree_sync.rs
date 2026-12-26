@@ -163,6 +163,12 @@ pub async fn crawl_via_export_tree(
         .wait_for_export(&export_id, EXPORT_POLL_INTERVAL, EXPORT_TIMEOUT)
         .await
         .map_err(|e| format!("等待目录树导出完成失败: {e}"))?;
+    tracing::info!(
+        cloud_dir = %cloud_dir,
+        export_id = %export_id,
+        file_id = %exported.file_id,
+        "export_dir ready, downloading tree"
+    );
 
     let tmp_path = state
         .env

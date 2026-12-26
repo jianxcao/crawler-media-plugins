@@ -26,6 +26,7 @@ use url::Url;
 use crate::config::Pan115Config;
 use crate::driver::UnifiedDriver;
 use crate::driver::open_api::{OpenTokenState, TokenRefreshedCallback};
+use crate::log_buffer::LogBuffer;
 use crate::store::{CatalogDb, StateDb, UploadJobRecord};
 use cache_dir::DirCacheManager;
 
@@ -107,10 +108,19 @@ pub struct AppState {
     pub open_qr_verifiers: Arc<RwLock<HashMap<String, String>>>,
     /// Temporary QR app targets indexed by `uid` for cookie login.
     pub cookie_qr_apps: Arc<RwLock<HashMap<String, String>>>,
+    /// In-memory structured tracing ring buffer for the plugin UI logs tab.
+    pub log_buffer: LogBuffer,
 }
 
 impl AppState {
     pub async fn init(env: PluginRuntimeEnv) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        Self::init_with_logs(env, LogBuffer::default()).await
+    }
+
+    pub async fn init_with_logs(
+        env: PluginRuntimeEnv,
+        log_buffer: LogBuffer,
+    ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let listen_base = match &env.listen {
             ListenTarget::Tcp(addr) => {
                 let ip = if addr.ip().is_unspecified() {
@@ -152,6 +162,7 @@ impl AppState {
             draining: Arc::new(AtomicBool::new(false)),
             open_qr_verifiers: Arc::new(RwLock::new(HashMap::new())),
             cookie_qr_apps: Arc::new(RwLock::new(HashMap::new())),
+            log_buffer,
         };
         let cb = state.open_token_refreshed_callback();
         state.driver.reload_from_config(&cfg, Some(cb)).await;

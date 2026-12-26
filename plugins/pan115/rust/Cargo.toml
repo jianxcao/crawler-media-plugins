@@ -2,7 +2,7 @@
 
 [package]
 name = "cm-pan115"
-version = "1.0.6"
+version = "1.0.7"
 edition = "2024"
 license = "MIT"
 publish = false

@@ -112,6 +112,13 @@ pub async fn run_bulk_strm(
         updated_at: now,
     };
     let _ = state.state_db.upsert_strm_task(&task);
+    tracing::info!(
+        task_id = %task.id,
+        mode = %task.mode,
+        cloud_dir = %task.cloud_dir,
+        output_dir = %task.output_dir,
+        "bulk strm task started"
+    );
 
     let _guard = state.track_job();
     match execute_bulk_strm(&state, &req, &output_dir, &mut task).await {
@@ -134,6 +141,13 @@ pub async fn run_bulk_strm(
             task.error = Some(err.clone());
             task.updated_at = now_ms();
             let _ = state.state_db.upsert_strm_task(&task);
+            tracing::error!(
+                task_id = %task.id,
+                mode = %task.mode,
+                cloud_dir = %task.cloud_dir,
+                error = %err,
+                "bulk strm task failed"
+            );
             Err(err)
         }
     }

@@ -660,3 +660,38 @@ export function lifeEventLabel(type: number): string {
       return `事件 #${type}`;
   }
 }
+
+export interface PluginLogField {
+  key: string;
+  value: string;
+}
+
+export interface PluginLogEntry {
+  id: number;
+  ts_ms: number;
+  level: string;
+  target: string;
+  message: string;
+  fields: PluginLogField[];
+}
+
+export interface PluginLogsResponse {
+  items: PluginLogEntry[];
+  total: number;
+  latest_id: number;
+}
+
+export function fetchPluginLogs(
+  host: PluginHostSDK,
+  options: { limit?: number; level?: string; q?: string } = {},
+): Promise<PluginLogsResponse> {
+  const query: Record<string, string> = {};
+  if (options.limit) query.limit = String(options.limit);
+  if (options.level && options.level !== "ALL") query.level = options.level;
+  if (options.q && options.q.trim()) query.q = options.q.trim();
+  return req(host, "/admin/logs", { query });
+}
+
+export function clearPluginLogs(host: PluginHostSDK): Promise<{ ok: boolean }> {
+  return req(host, "/admin/logs/clear", { method: "POST", body: {} });
+}

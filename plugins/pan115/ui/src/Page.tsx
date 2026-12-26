@@ -13,6 +13,7 @@ import {
 import { AuthTab } from "./components/AuthTab";
 import { CloudTab } from "./components/CloudTab";
 import { EventsTab } from "./components/EventsTab";
+import { LogsTab } from "./components/LogsTab";
 import { ShareTab } from "./components/ShareTab";
 import { StrmMappingsTab } from "./components/StrmMappingsTab";
 import { UploadsTab } from "./components/UploadsTab";
@@ -25,10 +26,11 @@ import {
   RefreshIcon,
   RouteIcon,
   ShareIcon,
+  TerminalIcon,
   UploadIcon,
 } from "./icons";
 
-type TabId = "cloud" | "mappings" | "auth" | "share" | "uploads" | "events";
+type TabId = "cloud" | "mappings" | "auth" | "share" | "uploads" | "events" | "logs";
 
 export default function Pan115Page({ host }: PluginSurfaceProps) {
   const [tab, setTab] = useState<TabId>("cloud");
@@ -90,6 +92,7 @@ export default function Pan115Page({ host }: PluginSurfaceProps) {
     { id: "share", label: "分享与离线", icon: <ShareIcon width={14} height={14} /> },
     { id: "uploads", label: "上传队列", icon: <UploadIcon width={14} height={14} /> },
     { id: "events", label: "签到与事件", icon: <ActivityIcon width={14} height={14} /> },
+    { id: "logs", label: "运行日志", icon: <TerminalIcon width={14} height={14} /> },
   ];
 
   return (
@@ -277,6 +280,9 @@ export default function Pan115Page({ host }: PluginSurfaceProps) {
           onError={setError}
           onMessage={setMessage}
         />
+      ) : null}
+      {tab === "logs" ? (
+        <LogsTab host={host} onError={setError} onMessage={setMessage} />
       ) : null}
     </div>
   );

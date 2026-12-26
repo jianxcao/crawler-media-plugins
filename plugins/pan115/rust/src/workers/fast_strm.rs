@@ -48,6 +48,7 @@ async fn crawl_cookie_two_stage(
     clean_root: &str,
 ) -> Result<Vec<CloudEntry>, String> {
     let cloud_path = format!("/{clean_root}");
+    tracing::info!(cloud_dir = %cloud_path, "starting cookie fast two-stage sync");
     let pick_code = cookie
         .get_dir_pick_code(&cloud_path)
         .await
@@ -59,10 +60,12 @@ async fn crawl_cookie_two_stage(
     if root.file_id.is_empty() {
         return Err(format!("downfolders 未返回根目录信息: {cloud_path}"));
     }
+    tracing::info!(cloud_dir = %cloud_path, dirs = dirs.len(), "downfolders loaded");
     let files = cookie
         .list_all_files_by_dir_id(&root.file_id)
         .await
         .map_err(|e| format!("show_dir=0 拉取全部文件失败: {e}"))?;
+    tracing::info!(cloud_dir = %cloud_path, files = files.len(), "files listed");
 
     let mut db_batch = Vec::with_capacity(dirs.len() + files.len() + 1);
     db_batch.push(CloudEntry {

@@ -258,3 +258,12 @@ export const CheckSquareIcon = (p: IconProps) =>
       <path d="m8 12 3 3 5-6" />
     </>,
   );
+
+export const TerminalIcon = (p: IconProps) =>
+  svg(
+    p,
+    <>
+      <rect x={3} y={4} width={18} height={16} rx={2.5} />
+      <path d="m7 9 3 3-3 3M13 15h4" />
+    </>,
+  );
