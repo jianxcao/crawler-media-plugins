@@ -179,8 +179,18 @@ mod guest {
                 idempotency_key: format!("sr:{today}:{kind}:{idx}:{op_tag}"),
                 expected_revision: None,
             };
-            if let Ok(accepted) = commands::submit(&req) {
-                op_ids.push(accepted.operation_id);
+            match commands::submit(&req) {
+                Ok(accepted) => op_ids.push(accepted.operation_id),
+                Err(err) => {
+                    let _ = log::write(
+                        log::Level::Warn,
+                        "subscribe-reminder notify submit failed",
+                        &[
+                            ("kind".to_string(), kind.to_string()),
+                            ("error".to_string(), err.message),
+                        ],
+                    );
+                }
             }
         }
     }
@@ -301,10 +311,13 @@ mod guest {
             if do_notify {
                 let tv_batches = build_tv_notification_batches(&cache.today_tv);
                 let movie_batches = build_movie_notification_batches(&cache.today_movie);
+                let total_batches = tv_batches.len() + movie_batches.len();
                 let tag = if payload.force { format!("force-{}", input.job_id) } else { "daily".to_string() };
                 submit_batches(&today, "tv", tv_batches, &tag, &mut op_ids);
                 submit_batches(&today, "movie", movie_batches, &tag, &mut op_ids);
-                if !payload.force || !op_ids.is_empty() {
+                // Only mark today notified when either there was nothing to send (non-force)
+                // or at least one notification batch submitted successfully.
+                if (total_batches == 0 && !payload.force) || !op_ids.is_empty() {
                     last_notified_date = Some(today.clone());
                     last_notify_count = cache.today_tv.len() + cache.today_movie.len();
                 }

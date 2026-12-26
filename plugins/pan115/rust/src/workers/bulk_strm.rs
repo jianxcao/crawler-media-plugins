@@ -268,10 +268,13 @@ async fn crawl_via_dir_cache(
     ttl_secs: u64,
     jump_dirs: &[String],
 ) -> Result<Vec<CloudEntry>, String> {
-    let base = if cloud_dir.trim().is_empty() {
-        "/".to_string()
-    } else {
-        cloud_dir.trim_end_matches('/').to_string()
+    let base = {
+        let trimmed = cloud_dir.trim().trim_end_matches('/');
+        if trimmed.is_empty() {
+            "/".to_string()
+        } else {
+            trimmed.to_string()
+        }
     };
     let mut stack = vec![(root_cid.to_string(), base)];
     let mut all_files = Vec::new();
@@ -388,9 +391,10 @@ async fn write_strm_if_changed(path: &Path, url: &str) -> Result<bool, String> {
     tokio::fs::write(&tmp, content.as_bytes())
         .await
         .map_err(|e| format!("write {} failed: {e}", tmp.display()))?;
-    tokio::fs::rename(&tmp, path)
-        .await
-        .map_err(|e| format!("rename {} failed: {e}", path.display()))?;
+    if let Err(e) = tokio::fs::rename(&tmp, path).await {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err(format!("rename {} failed: {e}", path.display()));
+    }
     Ok(true)
 }
 

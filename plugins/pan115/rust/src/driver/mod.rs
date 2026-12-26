@@ -2,6 +2,7 @@
 
 pub mod cookie;
 pub mod open_api;
+pub mod open_api_auth;
 pub mod oss;
 pub mod rate_limit;
 pub mod unified;

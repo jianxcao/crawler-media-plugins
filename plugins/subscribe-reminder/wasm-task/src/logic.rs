@@ -224,7 +224,11 @@ pub fn parse_date_days(date: &str) -> Option<i64> {
     if parts.next().is_some() || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
         return None;
     }
-    Some(days_from_civil(y, m, d))
+    let days = days_from_civil(y, m, d);
+    if civil_from_days(days) != (y, m, d) {
+        return None;
+    }
+    Some(days)
 }
 
 pub fn normalize_date(raw: &str) -> Option<String> {

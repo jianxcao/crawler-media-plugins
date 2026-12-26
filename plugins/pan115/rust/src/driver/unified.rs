@@ -325,14 +325,25 @@ impl UnifiedDriver {
         let mut file = tokio::fs::File::create(&tmp_path).await?;
         let mut stream = resp.bytes_stream();
         let mut written = 0u64;
-        while let Some(chunk) = stream.next().await {
-            let bytes = chunk?;
-            file.write_all(&bytes).await?;
-            written += bytes.len() as u64;
+        let write_res: Result<(), DriverError> = async {
+            while let Some(chunk) = stream.next().await {
+                let bytes = chunk?;
+                file.write_all(&bytes).await?;
+                written += bytes.len() as u64;
+            }
+            file.flush().await?;
+            Ok(())
         }
-        file.flush().await?;
+        .await;
         drop(file);
-        tokio::fs::rename(&tmp_path, dest_path).await?;
+        if let Err(err) = write_res {
+            let _ = tokio::fs::remove_file(&tmp_path).await;
+            return Err(err);
+        }
+        if let Err(err) = tokio::fs::rename(&tmp_path, dest_path).await {
+            let _ = tokio::fs::remove_file(&tmp_path).await;
+            return Err(err.into());
+        }
         Ok(written)
     }
 

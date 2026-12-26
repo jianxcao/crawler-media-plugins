@@ -138,6 +138,7 @@ export type DownloadView = {
   state: string;
   site_id?: string | null;
   downloader_id: string;
+  owned_task: { id: string; revision: Revision } | null;
 };
 
 export type BoostSnapshot = {
@@ -204,15 +205,29 @@ export type Json =
   | Json[]
   | { [key: string]: Json };
 
+export type DownloadControl = {
+  owned_task_handle: UiHandle;
+  revision: Revision;
+} & (
+  | { action: "pause" | "resume" }
+  | { action: "tags"; tags: string[] }
+  | { action: "category"; category: string }
+  | { action: "limits"; upload_limit?: number; download_limit?: number }
+);
+
+export type SiteAction = { site_handle: UiHandle };
+
 export interface CommandMap {
   "indexer.search": { sites: UiHandle[]; query: string; page?: number };
   "indexer.rss": { sites: UiHandle[]; page?: number };
   "site.maintenance": { site_handle: UiHandle; action: string };
+  "site.check-in": SiteAction;
+  "site.verify-session": SiteAction;
   "site.create": never;
   "site.update": never;
   "site.delete": { site_handle: UiHandle; revision: Revision };
   "downloader.add": never;
-  "downloader.control": never;
+  "downloader.control": DownloadControl;
   "downloader.delete-task": {
     owned_task_handle: UiHandle;
     revision: Revision;
@@ -253,11 +268,11 @@ export interface CommandMap {
   };
   "schedule.set": {
     task_id: string;
-    interval_seconds: number;
+    interval_secs: number;
     enabled: boolean;
-    revision: Revision;
+    expected_revision: number;
   };
-  "schedule.disable": { task_id: string; revision: Revision };
+  "schedule.disable": { handle: string; revision: number };
 }
 
 export interface NavigationMap {
@@ -283,8 +298,6 @@ export type Capability =
   | "read:libraries"
   | "read:subscribes"
   | "read:catalog"
-  | "command:site.check-in"
-  | "command:site.verify-session"
   | `command:${keyof CommandMap}`
   | `task:run:${string}`;
 

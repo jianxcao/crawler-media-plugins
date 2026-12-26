@@ -24,23 +24,21 @@ crawler-media-plugins/
 │   ├── types.wit                 # 公共数据类型（错误码、任务、事件、分页、命令、站点等）
 │   ├── services.wit              # 宿主暴露给 WASM 插件的能力接口（kv/http/site/commands/boost/...）
 │   └── worlds.wit                # 7 种组件 World 定义（task-plugin、hook-plugin、indexer-plugin 等）
-├── packages/                     # 前端共享包（pnpm workspace）
+├── packages/                     # 共享包（pnpm workspace + Rust process SDK）
+│   ├── crawler-process-plugin-sdk/ # 纯 Rust 托管子进程插件 SDK（UDS/TCP、ActionHub、协议类型）
 │   ├── plugin-ui-sdk/            # @crawler-media/plugin-ui-sdk：宿主 Query/Command/Catalog/Nav 契约与 React Hooks
 │   └── plugin-ui-kit/            # @crawler-media/plugin-ui-kit：与宿主设计令牌对齐的基础 UI 组件
 ├── plugins/                      # 官方插件源码目录（每个子目录对应一个独立 .cmplugin）
-│   ├── checkin/                  # cm.checkin — 站点自动签到（单组件 task-plugin + 4 个 UI Surface）
+│   ├── checkin/                  # cm.checkin — 站点自动签到（WASM task-plugin + 4 个 UI Surface）
 │   │   ├── plugin.toml           # 插件清单（ID、版本、组件、权限、任务调度、UI 声明）
 │   │   ├── schemas/              # config.schema.json / task.schema.json（宿主校验与表单约束）
 │   │   ├── wasm/                 # Rust wasm32-wasip2 组件源码（独立 Cargo crate）
 │   │   ├── components/           # 构建产出的 .wasm 成品（打包进 .cmplugin）
 │   │   └── ui/                   # React 19 + Vite Module Federation 前端源码与 asset-manifest.json
-│   └── boost/                    # cm.boost — 自动刷流（双组件：task-plugin + hook-plugin + 4 个 UI Surface）
-│       ├── plugin.toml
-│       ├── schemas/
-│       ├── wasm-task/            # 周期刷流调度组件 (boost_task.wasm)
-│       ├── wasm-gate/            # download.before 门控组件 (boost_gate.wasm)
-│       ├── components/
-│       └── ui/
+│   ├── boost/                    # cm.boost — 自动刷流（双 WASM：task-plugin + hook-plugin + UI）
+│   ├── site-statistic/           # cm.site-statistic — 站点统计（双 WASM：task-plugin + api-plugin + UI）
+│   ├── subscribe-reminder/       # cm.subscribe-reminder — 订阅更新提醒（双 WASM：task-plugin + api-plugin + UI）
+│   └── pan115/                   # cm.pan115 — 115 网盘 STRM（runtime = "process" 纯 Rust 进程 + UI）
 ├── scripts/                      # 构建、索引生成与完整性校验脚本
 │   ├── manifest.mjs              # plugin.toml 解析、能力汇总与 JSON Schema 基础校验
 │   ├── build-all.mjs             # 一键编译 WASM/UI、打包 dist/*.cmplugin 并生成 registry/index.json

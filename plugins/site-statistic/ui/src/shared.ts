@@ -75,7 +75,7 @@ export const CHART_COLORS = [
 ];
 
 export function formatBytes(bytes: number | null | undefined): string {
-  if (bytes === null || bytes === undefined) return "—";
+  if (bytes === null || bytes === undefined || !Number.isFinite(bytes)) return "—";
   const units = ["B", "KB", "MB", "GB", "TB", "PB"];
   let value = Math.max(0, bytes);
   let idx = 0;
@@ -91,13 +91,13 @@ export function formatTraffic(
   approximate = false,
   isIncrement = false,
 ): string {
-  if (bytes === null || bytes === undefined) return "—";
+  if (bytes === null || bytes === undefined || !Number.isFinite(bytes)) return "—";
   if (approximate && isIncrement && bytes === 0) return "≈ 读数未变";
   return `${approximate ? "≈ " : ""}${formatBytes(bytes)}`;
 }
 
 export function formatBonus(bonus: number | null | undefined): string {
-  if (bonus === null || bonus === undefined) return "—";
+  if (bonus === null || bonus === undefined || !Number.isFinite(bonus)) return "—";
   return bonus.toLocaleString("zh-CN", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 }
 

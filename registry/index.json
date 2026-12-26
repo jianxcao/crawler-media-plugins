@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-25T16:05:16.249Z",
+  "generated_at": "2026-12-26T02:19:52.758Z",
   "repository": {
     "id": "official",
     "name": "crawler-media Official Plugins"
@@ -67,7 +67,7 @@
       ],
       "license": "MIT",
       "package_url": "https://raw.githubusercontent.com/jianxcao/crawler-media-plugins/main/dist/cm.pan115-1.0.0.cmplugin",
-      "sha256": "90a2af5b79f7fd1e15439170aac89ed1be5f655a540d35e646495359014be6e3",
+      "sha256": "cec60f203b8573ba2edb3d09515b65b8514edc52186443b722ff11e1add64ffc",
       "capabilities": [
         "library:read",
         "events:transfer.completed",
@@ -83,7 +83,7 @@
       "platforms": {
         "darwin-arm64": {
           "package_url": "https://raw.githubusercontent.com/jianxcao/crawler-media-plugins/main/dist/cm.pan115-1.0.0.cmplugin",
-          "sha256": "90a2af5b79f7fd1e15439170aac89ed1be5f655a540d35e646495359014be6e3"
+          "sha256": "cec60f203b8573ba2edb3d09515b65b8514edc52186443b722ff11e1add64ffc"
         }
       }
     },
@@ -97,7 +97,7 @@
       ],
       "license": "MIT",
       "package_url": "https://raw.githubusercontent.com/jianxcao/crawler-media-plugins/main/dist/cm.site-statistic-1.0.0.cmplugin",
-      "sha256": "ebbea62615763b1035f6f44944c1c2266995f5b855735cb92ae7b0afe735ef80",
+      "sha256": "dc761e75a1d2836d0e342983c398e482fc0d1a46f157b259afb78c89e82f8621",
       "capabilities": [
         "kv",
         "read:sites",
@@ -117,7 +117,7 @@
       ],
       "license": "MIT",
       "package_url": "https://raw.githubusercontent.com/jianxcao/crawler-media-plugins/main/dist/cm.subscribe-reminder-1.0.0.cmplugin",
-      "sha256": "3b414026d0c8e0d3db54393e0b966d7b42432c2a9db72000a1c6397a7c042be2",
+      "sha256": "10a43a33fb19fd61a208cbffbed70cccc9db616d8ceaf14042aee84524736af2",
       "capabilities": [
         "kv",
         "read:subscribes",
