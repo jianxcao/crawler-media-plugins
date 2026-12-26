@@ -1,5 +1,6 @@
 //! Admin API routes proxied by the host under `/api/v1/plugins/cm.pan115/endpoints/admin/*`.
 
+use std::collections::HashSet;
 use std::convert::Infallible;
 use std::time::Duration;
 
@@ -8,6 +9,7 @@ use axum::http::StatusCode;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use crawler_process_plugin_sdk::{LibraryRefreshAction, PluginAction};
 use futures_util::Stream;
 use serde::Deserialize;
 use tokio_stream::StreamExt;
@@ -17,6 +19,7 @@ use crate::config::{
     CheckInConfig, LibraryUploadRule, LifeEventsConfig, PlayMode, StrmMappingRule,
 };
 use crate::workers::bulk_strm::{BulkStrmRequest, run_bulk_strm, run_strm_mapping};
+use crate::workers::life_events::remove_local_strm_for_cloud;
 use crate::workers::upload::{ManualUploadRequest, enqueue_manual_upload};
 use crate::workers::{AppState, build_strm_url, now_ms};
 
@@ -291,15 +294,18 @@ struct MkdirReq {
 }
 
 async fn cloud_mkdir(State(state): State<AppState>, Json(req): Json<MkdirReq>) -> ApiResult {
-    let cid = state
-        .driver
-        .mkdirs(&req.path)
-        .await
-        .map_err(|e| err_json(StatusCode::BAD_GATEWAY, e))?;
-    if req.parent_cid.trim().is_empty() {
+    let path = req.path.trim();
+    let parent_cid = req.parent_cid.trim();
+    let cid = if !path.starts_with('/') && !parent_cid.is_empty() && parent_cid != "0" {
+        state.driver.mkdirs_under(parent_cid, path).await
+    } else {
+        state.driver.mkdirs(path).await
+    }
+    .map_err(|e| err_json(StatusCode::BAD_GATEWAY, e))?;
+    if parent_cid.is_empty() || parent_cid == "0" {
         state.dir_cache.invalidate_all(&state.catalog_db);
     } else {
-        state.dir_cache.mark_dir_dirty(&state.catalog_db, &req.parent_cid);
+        state.dir_cache.mark_dir_dirty(&state.catalog_db, parent_cid);
     }
     Ok(Json(serde_json::json!({ "ok": true, "cid": cid })))
 }
@@ -375,16 +381,69 @@ struct DeleteReq {
 }
 
 async fn cloud_delete(State(state): State<AppState>, Json(req): Json<DeleteReq>) -> ApiResult {
+    let mut paths_to_clean = Vec::new();
+    let mut ids_to_delete = Vec::new();
+    for id in &req.file_ids {
+        ids_to_delete.push(id.clone());
+        if let Ok(Some(entry)) = state.catalog_db.get_by_id(id) {
+            if entry.is_dir {
+                if let Ok(children) = state.catalog_db.list_under_prefix(&entry.path) {
+                    for child in children {
+                        ids_to_delete.push(child.file_id);
+                        if !child.is_dir {
+                            paths_to_clean.push(child.path);
+                        }
+                    }
+                }
+            } else {
+                paths_to_clean.push(entry.path);
+            }
+        }
+    }
+
     state
         .driver
         .delete(&req.file_ids)
         .await
         .map_err(|e| err_json(StatusCode::BAD_GATEWAY, e))?;
-    for id in &req.file_ids {
+    for id in &ids_to_delete {
         let _ = state.catalog_db.delete_by_id(id);
     }
     if !req.parent_cid.trim().is_empty() {
         state.dir_cache.mark_dir_dirty(&state.catalog_db, &req.parent_cid);
+    }
+
+    if !paths_to_clean.is_empty() {
+        let cfg = state.config.read().await.clone();
+        let roots = state.library_roots.read().await.clone();
+        let allowed = state.allowed_writable_dirs();
+        let media_exts: HashSet<String> = cfg
+            .strm
+            .media_exts
+            .iter()
+            .map(|s| s.trim_start_matches('.').to_ascii_lowercase())
+            .collect();
+        let mut removed = Vec::new();
+        let mut seen = HashSet::new();
+        for cloud_path in &paths_to_clean {
+            if let Some(p) =
+                remove_local_strm_for_cloud(&cfg, &roots, &allowed, &media_exts, cloud_path).await
+            {
+                let s = p.to_string_lossy().to_string();
+                if seen.insert(s.clone()) {
+                    removed.push(s);
+                }
+            }
+        }
+        if !removed.is_empty() {
+            state.enqueue_action(PluginAction::LibraryRefresh(LibraryRefreshAction {
+                action_id: format!("delete-refresh:{}", uuid::Uuid::new_v4()),
+                library_id: None,
+                root_id: None,
+                relative_paths: Vec::new(),
+                paths: removed,
+            }));
+        }
     }
     Ok(Json(serde_json::json!({ "ok": true })))
 }
@@ -508,4 +567,219 @@ async fn run_mapping_route(
         .await
         .map_err(|e| err_json(StatusCode::BAD_REQUEST, e))?;
     Ok(Json(serde_json::to_value(task).unwrap_or_default()))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex};
+
+    use axum::extract::Form;
+    use axum::routing::{get, post};
+    use axum::{Json, Router};
+    use crawler_process_plugin_sdk::{ListenTarget, PluginAction, PluginRuntimeEnv};
+    use tokio::net::TcpListener;
+
+    use super::*;
+    use crate::driver::cookie::{CookieDriver, CookieEndpoints};
+    use crate::driver::open_api::{OpenApiDriver, OpenApiEndpoints, OpenTokenState};
+    use crate::store::CloudEntry;
+
+    async fn setup_admin_test_state(
+        data_dir: &std::path::Path,
+        strm_dir: &std::path::Path,
+        created_pids: Arc<Mutex<Vec<(String, String)>>>,
+    ) -> AppState {
+        let app = Router::new()
+            .route(
+                "/open/ufile/files",
+                get(|| async { Json(serde_json::json!({ "state": true, "data": [] })) }),
+            )
+            .route(
+                "/open/folder/add",
+                post({
+                    let slot = created_pids.clone();
+                    move |Form(form): Form<Vec<(String, String)>>| {
+                        let slot = slot.clone();
+                        async move {
+                            let pid = form
+                                .iter()
+                                .find(|(k, _)| k == "pid")
+                                .map(|(_, v)| v.clone())
+                                .unwrap_or_default();
+                            let name = form
+                                .iter()
+                                .find(|(k, _)| k == "file_name")
+                                .map(|(_, v)| v.clone())
+                                .unwrap_or_default();
+                            slot.lock().unwrap().push((pid, name));
+                            Json(serde_json::json!({
+                                "state": true,
+                                "data": { "file_id": "new-dir-1" }
+                            }))
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/rb/delete",
+                post(|| async { Json(serde_json::json!({ "state": true })) }),
+            );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let mut writable_dirs = BTreeMap::new();
+        writable_dirs.insert("strm_output".into(), vec![strm_dir.to_path_buf()]);
+        let env = PluginRuntimeEnv {
+            plugin_id: "cm.pan115".into(),
+            version: "1.0.3".into(),
+            generation: 1,
+            listen: ListenTarget::Tcp("127.0.0.1:0".parse().unwrap()),
+            data_dir: data_dir.to_path_buf(),
+            writable_dirs,
+            library_roots: Vec::new(),
+        };
+        let state = AppState::init(env).await.unwrap();
+        let mut cfg = state.config.read().await.clone();
+        cfg.strm_mappings.push(StrmMappingRule {
+            id: "test-map".into(),
+            name: "test".into(),
+            enabled: true,
+            cloud_cid: "test-cid".into(),
+            cloud_dir: "/test".into(),
+            library_id: String::new(),
+            root_id: String::new(),
+            target_subdir: String::new(),
+            output_dir: strm_dir.to_string_lossy().to_string(),
+            keep_cloud_prefix: true,
+            mode: "cache".into(),
+            jump_dirs: Vec::new(),
+            download_subtitles: false,
+            skip_existing_strm: true,
+            prune_stale: false,
+            schedule_enabled: false,
+            interval_minutes: 60,
+            life_event_sync: true,
+        });
+        state.save_and_reload_config(cfg).await.unwrap();
+
+        let client = reqwest::Client::new();
+        let open = OpenApiDriver::with_endpoints(
+            client.clone(),
+            "123".into(),
+            OpenTokenState {
+                access_token: "tok".into(),
+                refresh_token: "rt".into(),
+                expires_at: chrono::Utc::now().timestamp() + 3600,
+            },
+            OpenApiEndpoints {
+                passport_base: base.clone(),
+                proapi_base: base.clone(),
+                qrcode_base: String::new(),
+            },
+            None,
+        );
+        let cookie = CookieDriver::with_endpoints(
+            client,
+            "UID=1; CID=2; SEID=3".into(),
+            CookieEndpoints {
+                webapi_base: base.clone(),
+                proapi_base: base.clone(),
+                life_base: base.clone(),
+                passport_base: base,
+                ..CookieEndpoints::default()
+            },
+        );
+        state
+            .driver
+            .set_drivers_for_test(Some(Arc::new(cookie)), Some(Arc::new(open)))
+            .await;
+        state
+    }
+
+    #[tokio::test]
+    async fn cloud_mkdir_honors_parent_cid_for_relative_path_and_root_for_absolute() {
+        let tmp = tempfile::tempdir().unwrap();
+        let strm_dir = tmp.path().join("strm");
+        std::fs::create_dir_all(&strm_dir).unwrap();
+        let created = Arc::new(Mutex::new(Vec::new()));
+        let state = setup_admin_test_state(&tmp.path().join("data"), &strm_dir, created.clone()).await;
+
+        let _ = cloud_mkdir(
+            State(state.clone()),
+            Json(MkdirReq {
+                path: "child".into(),
+                parent_cid: "parent-123".into(),
+            }),
+        )
+        .await
+        .unwrap();
+        let _ = cloud_mkdir(
+            State(state),
+            Json(MkdirReq {
+                path: "/test/abs-child".into(),
+                parent_cid: "parent-123".into(),
+            }),
+        )
+        .await
+        .unwrap();
+
+        let calls = created.lock().unwrap().clone();
+        assert_eq!(calls[0], ("parent-123".into(), "child".into()));
+        assert_eq!(calls[1], ("0".into(), "test".into()));
+        assert_eq!(calls[2], ("new-dir-1".into(), "abs-child".into()));
+    }
+
+    #[tokio::test]
+    async fn cloud_delete_removes_local_strm_and_enqueues_path_refresh() {
+        let tmp = tempfile::tempdir().unwrap();
+        let strm_dir = tmp.path().join("strm");
+        let strm_file = strm_dir.join("test/demo/Movie.strm");
+        std::fs::create_dir_all(strm_file.parent().unwrap()).unwrap();
+        std::fs::write(&strm_file, "http://127.0.0.1/play/pc1\n").unwrap();
+        let created = Arc::new(Mutex::new(Vec::new()));
+        let state = setup_admin_test_state(&tmp.path().join("data"), &strm_dir, created).await;
+
+        state
+            .catalog_db
+            .upsert_batch(&[CloudEntry {
+                file_id: "f-del-1".into(),
+                parent_id: "d-1".into(),
+                name: "Movie.mp4".into(),
+                path: "/test/demo/Movie.mp4".into(),
+                is_dir: false,
+                size: 100,
+                sha1: String::new(),
+                pick_code: "pc1".into(),
+                updated_at: 100,
+            }])
+            .unwrap();
+
+        let _ = cloud_delete(
+            State(state.clone()),
+            Json(DeleteReq {
+                file_ids: vec!["f-del-1".into()],
+                parent_cid: "d-1".into(),
+            }),
+        )
+        .await
+        .unwrap();
+
+        assert!(!strm_file.exists(), "local .strm must be deleted immediately");
+        let actions = state.state_db.list_unacked_actions().unwrap();
+        assert_eq!(actions.len(), 1);
+        match &actions[0] {
+            PluginAction::LibraryRefresh(a) => {
+                assert!(a.library_id.is_none());
+                let canon = std::fs::canonicalize(&strm_dir)
+                    .unwrap()
+                    .join("test/demo/Movie.strm");
+                assert_eq!(a.paths, vec![canon.to_string_lossy().to_string()]);
+            }
+            other => panic!("unexpected action: {other:?}"),
+        }
+    }
 }

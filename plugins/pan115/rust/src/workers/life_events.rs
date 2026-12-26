@@ -456,7 +456,7 @@ async fn write_local_strm_for_cloud(
     }
 }
 
-async fn remove_local_strm_for_cloud(
+pub(crate) async fn remove_local_strm_for_cloud(
     cfg: &Pan115Config,
     roots: &[crawler_process_plugin_sdk::LibraryRoots],
     allowed: &[PathBuf],

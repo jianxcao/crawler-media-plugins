@@ -192,13 +192,17 @@ impl UnifiedDriver {
     }
 
     pub async fn mkdirs(&self, cloud_path: &str) -> Result<String, DriverError> {
+        self.mkdirs_under("0", cloud_path).await
+    }
+
+    pub async fn mkdirs_under(&self, start_cid: &str, rel_path: &str) -> Result<String, DriverError> {
         let o = self.open_api.read().await.clone();
         if let Some(drv) = o {
-            return drv.mkdirs(cloud_path).await;
+            return drv.mkdirs_under(start_cid, rel_path).await;
         }
         let c = self.cookie.read().await.clone();
         if let Some(drv) = c {
-            return drv.mkdirs(cloud_path).await;
+            return drv.mkdirs_under(start_cid, rel_path).await;
         }
         Err(DriverError::NotConfigured("no 115 credentials"))
     }

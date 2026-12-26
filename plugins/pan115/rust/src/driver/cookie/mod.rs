@@ -247,8 +247,16 @@ impl CookieDriver {
     }
 
     pub async fn mkdirs(&self, cloud_path: &str) -> Result<String, DriverError> {
-        let mut cur_id = "0".to_string();
-        for seg in cloud_path.split('/').filter(|s| !s.trim().is_empty()) {
+        self.mkdirs_under("0", cloud_path).await
+    }
+
+    pub async fn mkdirs_under(&self, start_cid: &str, rel_path: &str) -> Result<String, DriverError> {
+        let mut cur_id = if start_cid.trim().is_empty() {
+            "0".to_string()
+        } else {
+            start_cid.trim().to_string()
+        };
+        for seg in rel_path.split('/').filter(|s| !s.trim().is_empty()) {
             let children = self.list(&cur_id).await?;
             if let Some(existing) = children.into_iter().find(|o| o.is_dir && o.name == seg) {
                 cur_id = existing.id;
