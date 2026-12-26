@@ -2,7 +2,7 @@
 
 除 `wasm32-wasip2` 沙箱插件外，`crawler-media` 还支持以**独立静态二进制进程**运行的托管子进程插件（`runtime = "process"`），通过 **Unix Domain Socket（UDS）上的单向 HTTP/1.1** 与宿主通信。
 
-官方推荐技术栈为 **纯 Rust + [`crawler-process-plugin-sdk`](https://github.com/jianxcao/crawler-media/tree/main/sdk/crawler-process-plugin-sdk)**（协议语言无关，任何能监听 UDS 并提供 HTTP 的语言均可实现）。
+官方推荐技术栈为 **纯 Rust + [`crawler-process-plugin-sdk`](../packages/crawler-process-plugin-sdk)**（与主宿主仓库 `crawler-media/sdk/crawler-process-plugin-sdk` 保持同步；协议本身语言无关，任何能监听 UDS 并提供 HTTP 的语言均可实现）。
 
 ---
 
@@ -100,38 +100,44 @@ capabilities = []
 
 ## 3. 使用纯 Rust SDK（`crawler-process-plugin-sdk`）
 
-宿主拉起子进程时会清空无关环境变量，仅注入以下白名单变量：
+宿主拉起子进程时会清空无关环境变量，仅注入以下白名单变量（完整解析逻辑见 [`packages/crawler-process-plugin-sdk/src/env.rs`](../packages/crawler-process-plugin-sdk/src/env.rs)）：
 
-| 环境变量 | 说明 |
+| 环境变量 / CLI 参数 | 说明 |
 |---|---|
-| `CM_PLUGIN_ID` / `CM_PLUGIN_VERSION` / `CM_PLUGIN_GENERATION` | 插件标识、版本与代数 |
+| `CM_PLUGIN_ID` | 插件 ID（独立模式默认 `"standalone"`） |
+| `CM_PLUGIN_VERSION` | 插件版本（独立模式默认 `"0.0.0"`） |
+| `CM_PLUGIN_GENERATION` | 插件运行代际 `u64`（独立模式默认 `0`） |
 | `CM_PLUGIN_SOCK` | 宿主分配的 UDS 路径（`/tmp/cm-psock/<hash12>.sock`） |
-| `CM_PLUGIN_DATA_DIR` | 插件私有数据目录（建议插件独立维护自己的 SQLite 库） |
-| `CM_PLUGIN_CONFIG_JSON` | 当前已校验配置 JSON |
-| `CM_LIBRARY_ROOTS_JSON` | 宿主媒体库及多根目录列表 |
-| `CM_WRITABLE_DIRS_JSON` | 已绑定的 `writable_dir_slots` 目录映射 |
-| `CM_PLUGIN_LOG_LEVEL` | 日志级别 |
+| `CM_PLUGIN_DATA_DIR` | 插件私有数据目录（建议插件在此独立维护 SQLite 库；独立模式默认 `./data`） |
+| `CM_LIBRARY_ROOTS_JSON` | 已授权的宿主媒体库及多根目录列表 JSON（`Vec<LibraryRoots>`） |
+| `CM_WRITABLE_DIRS_JSON` | 管理员已绑定的 `writable_dir_slots` 目录映射 JSON（`BTreeMap<String, Vec<PathBuf>>`） |
+| `CM_PLUGIN_LISTEN` / `--listen <host:port>` | **仅独立模式**：未设置 `CM_PLUGIN_SOCK` 时回退为 TCP 监听地址 |
 
 ### 独立运行与本地调试
 
 当未设置 `CM_PLUGIN_SOCK` 时，`PluginRuntimeEnv::from_env_and_args()` 支持 `--listen 127.0.0.1:PORT`（或 `CM_PLUGIN_LISTEN`），方便插件脱离宿主独立启动调试：
 
 ```sh
-./target/debug/my-process-plugin --listen 127.0.0.1:19090
+CM_PLUGIN_DATA_DIR=/tmp/my-plugin-standalone \
+  ./target/debug/my-process-plugin --listen 127.0.0.1:19090
 ```
+
+若插件自带前端页面，可像 [`plugins/pan115/dev-standalone.sh`](../plugins/pan115/dev-standalone.sh) 一样配合 Vite dev server 代理后端端口，并通过 `standalone.html` / `standalone-main.tsx` / `standalone-theme.css` 调试；注意将 `standalone-theme.css` 仅在 `standalone-main.tsx` 导入，避免污染宿主构建产物 `ui/assets/style.css`。在接口响应中可区分 `runtime_mode: "standalone" | "host"` 与 `suggested_public_base_url`，让 UI 在独立模式下自动隐藏宿主专属耦合文案。
 
 ### 最小代码骨架
 
 ```rust
+use std::sync::Arc;
 use axum::{Json, Router, http::StatusCode, routing::{get, post}};
 use crawler_process_plugin_sdk::{
-    ActionHub, HealthResponse, HostEvent, HostIdentity, PluginRuntimeEnv, serve,
+    ActionHub, HealthResponse, HostEvent, HostIdentity, PluginRuntimeEnv, serve_with_shutdown,
 };
 
 #[tokio::main]
 async fn main() {
     let env = PluginRuntimeEnv::from_env_and_args().expect("valid plugin env");
-    let hub = ActionHub::default();
+    // 生产插件应实现持久化 ActionStore（如 SQLite），避免重启丢失未 Ack 动作
+    let hub = ActionHub::default(); // 等价于 ActionHub::new(Arc::new(MemoryActionStore::default()))
     let app = Router::new()
         .route("/healthz", get(|| async { Json(HealthResponse::ok("0.1.0", 0)) }))
         .route("/events", post(|Json(_ev): Json<HostEvent>| async { StatusCode::ACCEPTED }))
@@ -139,25 +145,36 @@ async fn main() {
             Json(serde_json::json!({ "user_id": id.user_id, "role": id.role }))
         }))
         .merge(hub.router());
-    serve(&env.listen, app).await.expect("serve");
+    serve_with_shutdown(&env.listen, app, async {
+        let _ = tokio::signal::ctrl_c().await;
+    })
+    .await
+    .expect("serve");
 }
 ```
 
 ### 事件与 Action 闭环
-- 宿主通过 `POST /events` 推送 `HostEvent` JSON 信封（含 `event_kind`、`event_id`、`schema_version`、`occurred_at` 及业务字段；`transfer.completed` 额外包含 `is_strm` 标记）。
-- 插件无需回调宿主，只需把待执行动作写入 `ActionHub`（自动暴露 `GET /actions/pending`、`GET /actions/stream`、`POST /actions/{id}/ack`）：
-  - `replace_with_strm`（需 `command:library.replace-with-strm`）：宿主原地把本地媒体文件替换为 `.strm` 并保持单条入库记录；
-  - `library_refresh`（需 `command:library.refresh`）：宿主入队指定媒体库增量扫描。
-- 宿主按 `(plugin_id, action_id)` 在 `plugin_action_receipts` 中保证幂等，并回传 `ack`。
+完整类型定义见 [`packages/crawler-process-plugin-sdk/src/protocol.rs`](../packages/crawler-process-plugin-sdk/src/protocol.rs)：
+
+- **宿主推送事件（`POST /events`）**：按 `event_kind` 标签区分，插件必须按 `event_id` 幂等去重并尽快返回 `200`/`202`：
+  - `transfer.completed`：含 `library_id`、`root_id`、`media_id`、`relative_path`、`local_path`、`file_count`、`total_bytes`、`is_strm`（`is_strm == true` 时上传插件应直接跳过避免循环触发）。
+  - `host.libraries.updated`：宿主媒体库或其根路径变更时主动推送最新 `library_roots`。
+- **插件出站动作（`ActionHub`）**：无需回调宿主；将动作持久化并入队后，SDK 自动暴露 `GET /actions/pending`、`GET /actions/stream`（SSE）与 `POST /actions/{action_id}/ack`：
+  - `replace_with_strm`（需 `command:library.replace-with-strm`）：含 `library_id`、`root_id`、`relative_path`、`strm_url`、`delete_local`、`expected_size_bytes`（可选，防覆盖竞态）。宿主原地把本地文件替换为 `.strm` 并保持单条媒体整理记录与续播进度。
+  - `library_refresh`（需 `command:library.refresh`）：含 `library_id`、`root_id`、`relative_paths`，触发指定媒体库增量扫描。
+- **Ack 回执（`ActionAckOutcome`）**：宿主按 `(plugin_id, action_id)` 在 `plugin_action_receipts` 中保证幂等，并回传 `applied`、`duplicate` 或 `rejected`（及可选 `detail`）。
+- **持久化 `ActionStore` 与优雅停机**：生产插件必须实现 `ActionStore` trait（`push` / `pending` / `ack`）对接插件自己的 SQLite 表，并通过 `ActionHub::new(Arc::new(sqlite_store))` 构造；服务入口使用 `serve`（内置监听 `SIGTERM`/`SIGINT`）或 `serve_with_shutdown` 完成在途任务收尾并清理 `.sock` 文件。
 
 ---
 
 ## 4. 安全与隔离约束
 
 - **进程身份**：严格继承宿主 `UID`、`GID`、附加组与 `umask`；Linux 下附加 `PR_SET_NO_NEW_PRIVS` 与 `PR_SET_PDEATHSIG(SIGTERM)`。
+- **执行信任（`plugin-process-trust`）**：原生子进程不受 Wasmtime 沙箱限制，安装后默认停用。管理员启用或升级前必须通过二次鉴权（`plugin-process-trust`）显式授予按包/二进制 SHA-256 绑定的执行信任；撤销信任或二进制哈希不匹配时宿主会立即停机并拒绝拉起。
+- **独立 SQLite 与目录授权**：所有凭据、目录缓存、任务队列、签到与生活事件游标均存储在 `CM_PLUGIN_DATA_DIR` 下的独立 SQLite 库中，严禁直接访问宿主数据库。单文件上传转 `.strm` 只需 `library:read`；批量生成 `.strm` 或写副文件须使用管理员绑定的 `writable_dir_slots`（可按需绑定专用目录或直接绑定媒体库根目录）。
 - **只读实例保护**：宿主处于只读租约状态时，绝不拉起任何 `process` 插件。
-- **Header 与 Cookie 净化**：宿主转发请求前剥离 `Cookie`、`Authorization`、`Proxy-Authorization` 与客户端伪造的 `X-CM-*`；注入可信 `X-CM-Plugin-Id`、`X-CM-User-Id`、`X-CM-User-Role`、`X-CM-Request-Id` 并保留 `User-Agent`/`Range`；禁止插件响应设置 `Set-Cookie`（直接返回 `502`）。
-- **日志防爆盘**：`stdout`/`stderr` 由宿主接管，单行截断 `8 KiB`，按 `5 MiB × 3` 轮转至 `<data_dir>/logs/plugins/<plugin_id>.log`。
+- **Header 与 Cookie 净化**：宿主转发请求前剥离 `Cookie`、`Authorization`、`Proxy-Authorization` 与客户端伪造的 `X-CM-*`；仅对鉴权路由注入可信身份头（与 [`extractors.rs`](../packages/crawler-process-plugin-sdk/src/extractors.rs) 一一对应）：`X-CM-User-Id`、`X-CM-Role`、`X-CM-Request-Id`、`X-CM-Plugin-Generation`，并保留 `User-Agent`/`Range`；禁止插件响应设置 `Set-Cookie`（直接返回 `502`）。
+- **日志防爆盘**：`stdout`/`stderr` 由宿主异步持续排空，单行超长截断并按大小轮转写入 `<LOG_DIR>/plugins/<plugin_id>.log`（管理员可通过宿主进程日志接口查看尾部日志）。
 - **卸载与重置**：宿主会先发送 `SIGTERM` 并 `wait()` 确认子进程完全退出，再清理 `CM_PLUGIN_DATA_DIR`。
 
 ---
@@ -171,4 +188,10 @@ crawler-media plugin validate ./my-process-plugin
 crawler-media plugin pack ./my-process-plugin --output ./dist/org.example.pan-0.1.0-linux-amd64.cmplugin
 ```
 
-多平台分发时在 `registry/index.json` 中使用 `runtime: "process"` 与 `platforms` 字段，详见[打包、校验与第三方仓库发布](./publishing.md)。
+在本官方仓库中，`node scripts/build-all.mjs` 会自动识别 `runtime = "process"` 插件：构建 `plugins/<slug>/rust` release 二进制、复制到 `[process.binaries.<platform>].path`、回写 `plugin.toml` 的 `sha256` 并生成包含 `platforms` 映射的 `registry/index.json`（仅重建 UI/重新打包时可加 `--skip-process`）。多平台分发细节见[打包、校验与第三方仓库发布](./publishing.md)。
+
+---
+
+## 6. 官方参考实现
+
+- **[`plugins/pan115/`](../plugins/pan115/)（`cm.pan115`）**：完整的纯 Rust 托管子进程插件参考实现，包含 Cookie + Open API 混合驱动、独立 SQLite 存储（目录缓存、上传队列、签到、生活事件、持久化 `ActionStore`）、`/admin/*` 管理接口、`/play/*` 公开 302 与 Range 流式代理、React 19 UI 及独立调试脚本 [`dev-standalone.sh`](../plugins/pan115/dev-standalone.sh)。

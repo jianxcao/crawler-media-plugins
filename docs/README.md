@@ -11,6 +11,8 @@
 | [托管子进程插件开发指南](./backend-process.md) | 使用 `runtime = "process"`、纯 Rust SDK、`UDS` 代理、公开 302 路由、事件与 Action 闭环 |
 | [前端微组件（UI）开发指南](./frontend-ui.md) | 使用 React 19 Module Federation、`plugin-ui-sdk` 与 `plugin-ui-kit` 编写插件页面 |
 | [打包、校验与第三方仓库发布](./publishing.md) | `build-all.mjs` / `verify-dist.mjs` 规范、自建插件市场源（`registry/index.json`）与 PR 清单 |
+| [AI 编程助手规范（AGENTS.md）](../AGENTS.md) | 供 Codex / Claude / Cursor / Antigravity 自动加载的本仓库硬性规范、目录地图与全量命令 |
+| [AI 插件开发完整指南](./ai-plugin-guide.md) | 面向 AI 辅助开发的单文件权威契约速查、清单模板、防幻觉避坑清单与验收标准 |
 
 ---
 
@@ -19,7 +21,9 @@
 ```text
 crawler-media-plugins/
 ├── README.md                     # 仓库首页与插件总览
-├── docs/                         # 架构说明与第三方插件开发文档（本目录）
+├── AGENTS.md                     # AI 编程助手规范（硬性规则、目录地图与构建校验命令）
+├── docs/                         # 架构说明、开发者文档与 AI 插件开发指南（本目录）
+│   ├── ai-plugin-guide.md        # 面向 AI 的 WASM / process 插件单文件权威开发指南
 ├── wit/                          # 宿主与插件共享的 WIT 接口契约 (crawler:plugin@1.0.0)
 │   ├── types.wit                 # 公共数据类型（错误码、任务、事件、分页、命令、站点等）
 │   ├── services.wit              # 宿主暴露给 WASM 插件的能力接口（kv/http/site/commands/boost/...）
@@ -53,26 +57,35 @@ crawler-media-plugins/
 ## 整体运行架构
 
 ```text
-┌─────────────────────────────────────────────────────────────────────────┐
-│                         crawler-media 宿主进程                           │
-│                                                                         │
-│  ┌─────────────────────┐      WIT (Component Model)      ┌───────────┐  │
-│  │  Wasmtime 沙箱运行时 │ ◄─────────────────────────────► │ *.wasm    │  │
-│  │  • 权限/配额/超时门禁 │   import: kv/http/site/commands │ 插件后端   │  │
-│  │  • SSRF 网络守卫     │   export: lifecycle + world     │           │  │
-│  └─────────────────────┘                                 └───────────┘  │
-│                                                                         │
-│  ┌─────────────────────┐    @crawler-media/plugin-ui-sdk ┌───────────┐  │
-│  │  宿主 React 19 前端  │ ◄─────────────────────────────► │ remoteEntry│  │
-│  │  • Module Federation │   host.query / commands / nav   │ 插件前端   │  │
-│  │  • 同源受控资源加载   │   config / tasks / catalogs     │           │  │
-│  └─────────────────────┘                                 └───────────┘  │
-└─────────────────────────────────────────────────────────────────────────┘
+┌────────────────────────────────────────────────────────────────────────────┐
+│                           crawler-media 宿主进程                            │
+│                                                                            │
+│  ┌──────────────────────┐    WIT (Component Model)    ┌─────────────────┐  │
+│  │  Wasmtime 沙箱运行时  │ ◄─────────────────────────► │ *.wasm          │  │
+│  │  • 权限/配额/超时门禁 │   import: kv/http/site/...  │ WASM 插件后端    │  │
+│  │  • SSRF 网络守卫      │   export: lifecycle + world │                 │  │
+│  └──────────────────────┘                             └─────────────────┘  │
+│                                                                            │
+│  ┌──────────────────────┐  HTTP/1.1 over UDS (0600)   ┌─────────────────┐  │
+│  │  Process Supervisor  │ ──────────────────────────► │ bin/*           │  │
+│  │  + 流式反向代理网关   │  /tmp/cm-psock/<hash12>.sock│ 独立进程插件后端 │  │
+│  │  • POST /events      │  GET /actions/stream + ack  │ (独立 SQLite)    │  │
+│  │  • /endpoints/* &    │  /public/* (唯一免登录 302) │                 │  │
+│  └──────────────────────┘                             └─────────────────┘  │
+│                                                                            │
+│  ┌──────────────────────┐  @crawler-media/plugin-ui-sdk ┌───────────────┐  │
+│  │  宿主 React 19 前端   │ ◄───────────────────────────► │ remoteEntry.js│  │
+│  │  • Module Federation │   host.query / commands / nav │ 插件前端       │  │
+│  │  • 同源受控资源加载   │   config / tasks / endpoint   │               │  │
+│  └──────────────────────┘                               └───────────────┘  │
+└────────────────────────────────────────────────────────────────────────────┘
 ```
 
 ### 关键设计原则
 
-1. **后端零特权沙箱**：插件后端编译为 `wasm32-wasip2` Component，默认无文件系统、无宿主数据库直连、无任意网络访问；所有能力都通过 WIT 接口经宿主权限校验后调用。
+1. **双运行时按需隔离**：
+   - `runtime = "wasm"`（默认）：插件后端编译为 `wasm32-wasip2` Component，在 Wasmtime 零特权沙箱中运行，无文件系统、无宿主数据库直连、无任意网络访问；所有能力经 WIT 接口按权限调用。
+   - `runtime = "process"`：托管独立静态子进程，严格继承宿主 `UID`/`GID`/附加组/`umask`，需管理员在详情页显式授予执行信任（`plugin-process-trust`）后才允许拉起；在 `CM_PLUGIN_DATA_DIR` 内维护完全独立的 SQLite 数据库，仅通过单向 UDS（`/tmp/cm-psock/<hash12>.sock`）与宿主通信。
 2. **权限最小化与显式授权**：组件在 `plugin.toml` 中声明 `permissions`，UI 在 `[ui].capabilities` 中声明前端能力。管理员安装/升级插件时，宿主会展示权限清单并要求显式确认。
 3. **声明式周期任务**：插件不能在运行时私自往宿主任务队列注入未声明的后台任务；周期任务必须在 `plugin.toml` 的 `[[components.tasks]]` 静态声明，由宿主统一投影到任务调度系统并受管理员启停控制。
 4. **前端共享 React 运行时**：插件前端以 Module Federation 方式加载，必须复用宿主提供的 `react`、`react-dom`、`@crawler-media/plugin-ui-sdk` 与 `@crawler-media/plugin-ui-kit`，严禁把 React 运行时重复打进插件包。

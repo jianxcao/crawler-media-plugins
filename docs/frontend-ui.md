@@ -89,25 +89,43 @@ export default function MyConfig({ host, config }: PluginSurfaceProps) {
 | `host.environment.get()` | 获取当前主题、语言、布局与登录用户基础信息 | 无 |
 | `host.catalogs.list("sites" \| "downloaders" \| ...)` | 拉取下拉选项列表（站点、下载器等） | 对应 `read:*` |
 | `host.query(name, input)` / `usePluginQuery` | 执行宿主声明的受控只读查询（如签到回执、刷流快照） | 对应 `read:*` |
-| `host.commands.submit(kind, payload, { idempotencyKey })` / `usePluginCommand` | 提交写操作命令并返回 `OperationRef`（支持异步轮询至 `isTerminalOperation`） | 对应 `command:*` |
-| `host.tasks.list()` / `host.tasks.run(taskId, input, opts)` | 查看并手动触发本插件声明的任务 | `task:run:<task_id>` |
+| `host.objects.resolve(kind, id, revision?)` | 解析领域对象为带防伪品牌的 `UiHandle` 与当前 `revision` | 对应 `read:*` |
+| `host.commands.submit(kind, payload, { expectedRevision, idempotencyKey })` / `usePluginCommand` | 提交写操作命令并返回 `OperationRef` | 对应 `command:*` |
+| `host.operations.get(id)` / `host.operations.watch(id, listener)` | 查询或订阅异步操作直到终态（`isTerminalOperation`） | 无 |
+| `host.endpoint.request(path, { method, query, body, signal })` | 调用插件自身的后端 HTTP 端点（WASM `endpoint-plugin` 如 `/summary`、`/refresh`，或 `process` 插件的 `/admin/*` 接口） | 后端端点声明的 `auth` / `capabilities` |
+| `host.tasks.list()` / `host.tasks.run(taskId, input, opts)` / `host.tasks.receipts(...)` | 查看、手动触发本插件声明的任务并读取回执 | `task:run:<task_id>` |
+| `host.downloads.add(...)` / `host.downloads.cleanup(...)` | 经宿主下载器添加种子或两阶段安全清理插件归属任务/文件 | 对应下载命令权限 |
+| `host.ui.toast(...)` / `host.ui.confirm(...)` / `host.ui.dialog(...)` | 调用宿主统一 Toast、确认弹窗与对话框容器 | 无 |
 | `host.navigation.open(target, params)` | 跳转到宿主媒体库、影片详情、搜索页或本插件的其它 Surface | 无 |
+
+`config` Surface 额外接收 `config?: PluginConfigController`（含 `values`、`schemaRevision`、`revision`、`editable`、`onDraftChange`、`save`），用于与宿主插件设置页的保存状态联动。
 
 完整类型定义与 React Hooks（`usePluginQuery`、`usePluginCommand` 等）见：
 - [`packages/plugin-ui-sdk/src/contracts.ts`](../packages/plugin-ui-sdk/src/contracts.ts)
 - [`packages/plugin-ui-sdk/src/react.tsx`](../packages/plugin-ui-sdk/src/react.tsx)
 
+示例：`host.endpoint.request` 在 [`plugins/pan115/ui/src/api.ts`](../plugins/pan115/ui/src/api.ts) 与 [`plugins/site-statistic/ui/src/shared.ts`](../plugins/site-statistic/ui/src/shared.ts) 中的用法：
+```ts
+const res = await host.endpoint.request("/admin/overview", { method: "GET" });
+await host.endpoint.request("/refresh", { method: "POST", body: { notify: true } });
+```
+
 ---
 
-## 3. 使用 `@crawler-media/plugin-ui-kit`
+## 3. 使用 `@crawler-media/plugin-ui-kit` 与主题规范
 
-为保持与宿主银玻璃 / Netflix 主题一致的视觉风格，推荐优先使用 [`packages/plugin-ui-kit`](../packages/plugin-ui-kit/src/index.tsx) 提供的组件与 CSS 变量：
+为保持与宿主 **Silver Glass（深色） / Porcelain Paper（浅色）** 双主题一致的视觉风格，推荐优先使用 [`packages/plugin-ui-kit`](../packages/plugin-ui-kit/src/index.tsx) 提供的组件与宿主语义 CSS 变量：
 
-- **布局**：`PageHeader`、`Card`、`ActionBar`、`EmptyState`
-- **数据展示**：`DataTable`、`StatBadge`、`StatusPill`
-- **表单**：`FormField`
+- **布局与数据组件**：`PageHeader`、`Card`、`ActionBar`、`EmptyState`、`DataTable`、`StatBadge`、`StatusPill`、`FormField`
+- **常用语义 CSS 变量**：`--bg`、`--surface-sidebar`、`--surface-main`、`--surface-raised`、`--surface-inset`、`--line`、`--line-strong`、`--text`、`--text-muted`、`--text-faint`、`--accent`、`--accent-soft`、`--glass-fill`、`--ok`、`--info`、`--warn`、`--danger`（避免硬编码浅色/深色背景色，确保切换主题自然融合）
+- **交互组件对齐**：图标悬浮提示推荐使用 `@floating-ui/react`，大型云盘/文件列表虚拟滚动推荐使用 `@tanstack/react-virtual`（参考 [`plugins/pan115/ui/src/`](../plugins/pan115/ui/src/)）。
 
-样式上可直接复用宿主注入的 CSS 变量（如 `var(--text)`、`var(--text-muted)`、`var(--ok)`、`var(--warn)`、`var(--danger)`），避免硬编码浅色/深色背景导致主题不协调。
+### 独立调试模式（Standalone）样式隔离
+
+如果插件像 `cm.pan115` 一样支持脱离宿主独立调试（`standalone.html` + `standalone-main.tsx`）：
+1. 独立预览用的主题变量表（如 `standalone-theme.css`）**只能**在 `standalone-main.tsx` 中导入；
+2. 严禁在 `Config.tsx` / `Page.tsx` / `App.tsx` / `Dashboard.tsx` 或 `style.css` 中导入 `standalone-theme.css`，避免覆盖宿主自身主题；
+3. 可在独立 `host` mock 中实现 `endpoint.request` 直接同源 `fetch` 后端（Vite dev server 代理），并让后端在 `/admin/overview` 等接口返回 `runtime_mode: "standalone" | "host"` 以解耦宿主专有 UI。
 
 ---
 
@@ -137,3 +155,6 @@ export default function MyConfig({ host, config }: PluginSurfaceProps) {
 
 - 轻量级设置页与状态面板：[`plugins/checkin/ui/src/`](../plugins/checkin/ui/src/)
 - 多规则复杂表单 + 数据表格 + 异步命令操作：[`plugins/boost/ui/src/`](../plugins/boost/ui/src/)
+- 图表仪表盘 + `endpoint.request` 刷新：[`plugins/site-statistic/ui/src/`](../plugins/site-statistic/ui/src/)
+- 追剧日历排期 + 分批状态展示：[`plugins/subscribe-reminder/ui/src/`](../plugins/subscribe-reminder/ui/src/)
+- 双主题融合 + `@floating-ui/react` Tooltip + `@tanstack/react-virtual` 虚拟滚动 + 独立调试页：[`plugins/pan115/ui/src/`](../plugins/pan115/ui/src/)

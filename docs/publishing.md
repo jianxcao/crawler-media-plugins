@@ -12,32 +12,52 @@
 # 1. 安装前端依赖
 pnpm install --frozen-lockfile
 
-# 2. 跑后端 Rust 业务单测
-cargo test --manifest-path plugins/checkin/wasm/Cargo.toml
-cargo test --manifest-path plugins/boost/wasm-task/Cargo.toml
-cargo test --manifest-path plugins/boost/wasm-gate/Cargo.toml
+# 2. 跑全部 9 个 Rust crate 的 clippy（-D warnings）与单测
+for manifest in \
+  packages/crawler-process-plugin-sdk/Cargo.toml \
+  plugins/checkin/wasm/Cargo.toml \
+  plugins/boost/wasm-task/Cargo.toml \
+  plugins/boost/wasm-gate/Cargo.toml \
+  plugins/site-statistic/wasm-task/Cargo.toml \
+  plugins/site-statistic/wasm-api/Cargo.toml \
+  plugins/subscribe-reminder/wasm-task/Cargo.toml \
+  plugins/subscribe-reminder/wasm-api/Cargo.toml \
+  plugins/pan115/rust/Cargo.toml
+do
+  cargo clippy --manifest-path "$manifest" --all-targets -- -D warnings
+  cargo test --manifest-path "$manifest"
+done
 
-# 3. 编译 WASM + 前端微组件 + 打包 dist/*.cmplugin + 重写 registry/index.json
+# 3. 编译 WASM + 独立进程二进制 + 前端微组件 + 打包 dist/*.cmplugin + 重写 registry/index.json
 CM_PLUGIN_CLI=/path/to/crawler-media node scripts/build-all.mjs
 
-# 4. 跑脚本单测 + TypeScript 类型检查 + 产物完整性校验
+# 4. 跑脚本单测 + 全部 7 个 tsconfig 类型检查 + 产物完整性校验
 pnpm test
-pnpm exec tsc --noEmit -p packages/plugin-ui-sdk/tsconfig.json
-pnpm exec tsc --noEmit -p packages/plugin-ui-kit/tsconfig.json
-pnpm exec tsc --noEmit -p plugins/checkin/ui/tsconfig.json
-pnpm exec tsc --noEmit -p plugins/boost/ui/tsconfig.json
+for cfg in \
+  packages/plugin-ui-sdk/tsconfig.json \
+  packages/plugin-ui-kit/tsconfig.json \
+  plugins/checkin/ui/tsconfig.json \
+  plugins/boost/ui/tsconfig.json \
+  plugins/site-statistic/ui/tsconfig.json \
+  plugins/subscribe-reminder/ui/tsconfig.json \
+  plugins/pan115/ui/tsconfig.json
+do
+  pnpm exec tsc --noEmit -p "$cfg"
+done
 node scripts/verify-dist.mjs --require-dist
 ```
 
 ### 常用局部构建参数
-- `node scripts/build-all.mjs --ui-only`：仅重新编译所有插件前端微组件并刷新 `ui/asset-manifest.json`（不重新编译 WASM 或打包 `.cmplugin`）。
-- `node scripts/build-all.mjs --skip-wasm`：跳过 `cargo build`，复用已有 `components/*.wasm` 直接重建 UI 与 `.cmplugin`。
+- `node scripts/build-all.mjs --ui-only`：仅重新编译所有插件前端微组件并刷新 `ui/asset-manifest.json`（不重新编译 WASM/进程二进制或打包 `.cmplugin`）。
+- `node scripts/build-all.mjs --skip-wasm`：跳过 WASM `cargo build`，复用已有 `components/*.wasm`。
+- `node scripts/build-all.mjs --skip-process`：跳过 `runtime = "process"` 的 Rust release 构建，复用已有 `bin/*`。
 - `node scripts/build-all.mjs --verify-only`：仅执行 `verify-dist.mjs` 校验。
 
 ### `verify-dist.mjs` 强制校验项
 - `plugin.toml` 合法、`manifest_version == 1`，组件未声明隐式 `config` 权限；
 - `schemas/*.json` 合法，无联合数组类型、无 `additionalProperties: true`；
-- 每个声明的 `.wasm` 存在且具备有效 `\0asm` 魔数；
+- WASM 插件：每个声明的 `.wasm` 存在且具备有效 `\0asm` 魔数；
+- 独立进程插件：至少声明一个 `[process.binaries.<platform>]`，对应二进制存在且 `sha256` 精确匹配；`registry/index.json` 中必须包含 `runtime: "process"` 与合法 `platforms` 映射；
 - `ui/assets/` 内无 `.html` / `.map`、无 React 运行时泄漏、无未在 `ui/asset-manifest.json` 登记的游离文件，且每个文件 SHA-256 精确匹配；
 - `dist/` 下只有 `registry/index.json` 当前索引引用的最新 `.cmplugin` 归档（`build-all.mjs` 会自动清理旧版本产物），且 `sha256`、`capabilities` 与 manifest 完全一致。
 
@@ -121,7 +141,7 @@ node scripts/verify-dist.mjs --require-dist
 
 如果你希望把插件贡献或改动提交到本官方仓库，请先确认：
 
-1. **新插件构建接入**：新增插件放在 `plugins/<slug>/` 下；若新增 WASM crate，在 [`scripts/build-all.mjs`](../scripts/build-all.mjs) 的 `WASM_CRATE_TARGET_MAP` 中补充目标映射，并在 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) 中加入对应 `cargo test` / `cargo build` / `tsc --noEmit`。
+1. **新插件构建接入**：新增插件放在 `plugins/<slug>/` 下；若新增 WASM crate，在 [`scripts/build-all.mjs`](../scripts/build-all.mjs) 的 `WASM_CRATE_TARGET_MAP` 中补充目标映射；若新增 `runtime = "process"` 插件，源码放 `plugins/<slug>/rust/Cargo.toml` 并在 `plugin.toml` 声明 `[process.binaries.<platform>]`；同时在 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) 中加入对应 `cargo clippy` / `cargo test` / `cargo build` / `tsc --noEmit`。
 2. **版本号与产物同步**：改动插件源码后务必递增 `plugin.toml` 的 `version`，重新运行 `build-all.mjs` 更新 `dist/*.cmplugin` 和 `registry/index.json`，确保不残留旧版 `.cmplugin`。
 3. **CI 全绿**：本地跑通 Rust 单测、`pnpm test`、`tsc --noEmit` 与 `node scripts/verify-dist.mjs --require-dist`。
 4. **文档同步**：如新增插件或变更配置/权限/能力，请同步更新根 [`README.md`](../README.md) 与 [`docs/`](./README.md)。

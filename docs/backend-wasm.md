@@ -36,11 +36,15 @@
 | 权限字符串 | 对应宿主能力 |
 |---|---|
 | `kv` / `blob` | 读写本插件隔离命名空间下的 KV / Blob 存储（支持 `if-match` 乐观锁） |
+| `endpoints` | 允许 `endpoint-plugin` 通过 `/api/v1/plugins/{id}/endpoints/*` 暴露受鉴权的 HTTP 端点（1 MiB 请求体上限，禁止外部 `Location`） |
 | `http` / `http:site-auth` | 经宿主 `net-guard` SSRF 防护发起外网请求（禁止访问内网/回环/元数据地址） |
 | `browser:search` / `browser:maintenance` | 借用宿主受控浏览器会话（CDP）执行页面解析或站点维护 |
 | `read:sites` | 读取站点列表、详情与统计（不含明文 Cookie/密码） |
 | `read:subscribes` / `read:library` / `read:downloads` / `read:history` / `read:boost` / `read:catalog` | 只读查询对应宿主领域数据 |
-| `command:site.maintenance` / `command:site.check-in` / `command:site.verify-session` | 提交站点维护/签到/会话校验命令（由宿主统一记账与去重） |
+| `command:site.maintenance` | 站点维护父权限（授予后同时覆盖 `site.check-in` 与 `site.verify-session`） |
+| `command:site.check-in` / `command:site.verify-session` | 细粒度签到 / 会话校验子权限（可与父权限并存，支持管理员按动作单独授权） |
+| `command:notify.send` | 通过宿主已配置的通知渠道发送消息通知（如 `cm.site-statistic`、`cm.subscribe-reminder`） |
+| `command:library.refresh` / `command:schedule.set` / `command:schedule.disable` | 触发媒体库刷新、调整或禁用本插件关联调度任务 |
 | `command:boost.run` | 触发刷流周期命令 |
 | `command:indexer.search` / `command:indexer.rss` | 委托宿主索引器执行搜索或 RSS 拉取 |
 | `command:downloader.add` / `command:downloader.control` / `command:downloader.delete-task` / `command:downloader.prepare-cleanup` / `command:downloader.delete-files` | 通过宿主下载服务受控添加、暂停/恢复、安全删种与两阶段清理文件 |
@@ -152,9 +156,10 @@ mod guest {
             );
             let _ = kv::put("last_run_at", alloc::format!("{now}").as_bytes(), None);
             Ok(TaskOutcome {
-                status: "completed".into(),
-                summary: Some("ok".into()),
-                next_cursor: None,
+                partial: false,
+                progress: 100,
+                operation_ids: Vec::new(),
+                summary: "ok".into(),
             })
         }
     }
@@ -165,7 +170,50 @@ mod guest {
 
 ---
 
-## 4. 定时任务与命令提交最佳实践
+## 4. Hook、Endpoint、多组件协作与定时任务
+
+### 4.1 `hook-plugin` 声明（`[[components.hooks]]`）
+```toml
+[[components]]
+id = "gate"
+entry = "components/boost_gate.wasm"
+world = "crawler:plugin/hook-plugin@1.0.0"
+permissions = ["hooks:download.before", "read:boost"]
+
+[[components.hooks]]
+id = "download.before"
+priority = 100
+```
+
+### 4.2 `endpoint-plugin` 声明与 `task-plugin` 共享 KV
+当插件需要向自身 UI 提供聚合接口或「立即刷新」动作时，常见模式是 **双组件共享同一插件 KV 命名空间**（如 `cm.site-statistic` 与 `cm.subscribe-reminder`）：
+- `task-plugin` 组件定时采集/计算并写入 `kv`；
+- `endpoint-plugin` 组件读取 `kv` 供 UI 快速展示，并支持 `POST /refresh` 实时重算。
+
+```toml
+[[components]]
+id = "api"
+entry = "components/site_statistic_api.wasm"
+world = "crawler:plugin/endpoint-plugin@1.0.0"
+permissions = ["endpoints", "kv", "read:sites", "command:notify.send"]
+
+[[components.endpoints]]
+id = "summary"
+method = "GET"
+path = "/summary"
+auth = "admin"
+input_schema = "schemas/empty.schema.json"
+capabilities = ["read:sites"]
+```
+
+> **WASM Endpoint 限制**：`runtime = "wasm"` 的端点 `auth` 仅允许 `"admin"` 或 `"user"`，**禁止**声明 `auth = "public"` 或 `allow_external_redirect = true`，且请求体受 `1 MiB` 限制。需要公开 302 路由或大流量流式代理请改用 [`runtime = "process"`](./backend-process.md)。
+
+### 4.3 关键扩展查询接口（[`wit/services.wit`](../wit/services.wit)）
+- `site::stats-detail(handle, refresh)`：读取站点完整流量快照（`uploaded`/`downloaded`/`ratio`/`bonus`/`seeding`/`seeding-size`/`username`/`user-level`）；
+- `subscribe::list-details(page)`：分页读取订阅明细（含 `tmdb-id`/`douban-id`/`season`/`episode-from`/`episode-to`/`tracking-state`）；
+- `catalog::season-episodes(tmdb-id, season)` 与 `catalog::movie-release(tmdb-id)`：查询剧集播映日与电影上映日，无需插件内置任何 API Key。
+
+### 4.4 定时任务与命令提交最佳实践
 
 1. **周期任务声明**：在 `plugin.toml` 中通过 `[[components.tasks]]` 声明 `id`、`input_schema`、`concurrency_key` 和 `[components.tasks.schedule]`（`kind = "interval"`、`seconds = <秒数>`）。插件启用后宿主自动投影到调度系统，并在「活动 -> 定时任务」展示为插件名称（多任务插件展示为 `<插件名> · <task_id>`）。
 2. **幂等键（Idempotency Key）**：调用 `commands::submit` 发起有副作用的操作（如站点签到、添加/删除下载任务）时，务必基于业务语义构造稳定的 `idempotency_key`（例如 `checkin:<site_id>:<utc_day>`），防止重试导致重复提交。参考 [`plugins/checkin/wasm/src/logic.rs`](../plugins/checkin/wasm/src/logic.rs)。
@@ -176,5 +224,7 @@ mod guest {
 
 ## 5. 官方参考实现
 
-- **单组件周期任务插件**：[`plugins/checkin/`](../plugins/checkin/) — 演示 `site::list` 分页遍历、`commands::submit` 发起 `site.check-in`、`kv::put` 持久化最近执行摘要。
+- **单组件周期任务插件**：[`plugins/checkin/`](../plugins/checkin/) — 演示 `site::list` 分页遍历、`commands::submit` 发起 `site.maintenance`、`kv::put` 持久化最近执行摘要。
 - **多组件（任务 + 钩子）复杂插件**：[`plugins/boost/`](../plugins/boost/) — 演示 `boost::snapshot` 读取全局刷流快照、`download.before` 钩子门控决策、以及多站点规则覆盖配置解析。
+- **多组件（任务 + Endpoint + 统计通知）**：[`plugins/site-statistic/`](../plugins/site-statistic/) — 演示 `site::stats_detail`、双组件共享 KV、`command:notify.send` 与趋势图 UI。
+- **多组件（任务 + Endpoint + Catalog 排期）**：[`plugins/subscribe-reminder/`](../plugins/subscribe-reminder/) — 演示 `subscribe::list_details`、`catalog::season_episodes` / `movie_release` 与分批通知去重。

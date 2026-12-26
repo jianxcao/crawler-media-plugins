@@ -4,6 +4,18 @@
 
 ---
 
+## 0. 选择运行时：`wasm` 还是 `process`？
+
+在开始编写代码前，先确定插件后端的运行模式：
+
+| 场景 | 推荐运行时 | 参考文档 |
+|---|---|---|
+| 定时任务、站点签到、刷流策略、数据统计、订阅提醒、Indexer、Hook 门控 | `runtime = "wasm"`（默认） | 本文下文 + [后端 WASM 与 WIT 契约指南](./backend-wasm.md) |
+| 网盘上传/秒传/挂载、302 跳转与 Range 视频代理、大体积本地文件读写、独立 SQLite 库 | `runtime = "process"` | [托管子进程插件开发指南](./backend-process.md) |
+| 交给 AI 编程助手（Codex / Claude / Cursor 等）从零生成或修改插件 | 两者皆可 | [AI 插件开发完整指南](./ai-plugin-guide.md) |
+
+---
+
 ## 1. 环境准备
 
 | 工具 | 要求 | 安装/检查命令 |
@@ -181,5 +193,7 @@ crawler-media plugin validate ./org.example.hello-0.1.0.cmplugin
 ## 下一步
 
 - 深入学习所有 WIT World、宿主接口与权限控制：[后端 WASM 与 WIT 契约指南](./backend-wasm.md)
+- 开发独立静态子进程插件（网盘上传、302/Range 代理、独立 SQLite）：[托管子进程插件开发指南](./backend-process.md)
 - 为插件添加自定义 React 19 设置页、工作台和仪表盘卡片：[前端微组件（UI）开发指南](./frontend-ui.md)
+- 使用 AI 编程助手开发插件时的权威速查手册：[AI 插件开发完整指南](./ai-plugin-guide.md)
 - 自建第三方插件市场或向官方库提交插件：[打包、校验与第三方仓库发布](./publishing.md)

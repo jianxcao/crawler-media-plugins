@@ -22,6 +22,8 @@
 - **[托管子进程插件开发指南](docs/backend-process.md)** — `runtime = "process"`、纯 Rust SDK、`UDS` 代理、公开 302 路由、事件与 Action 闭环
 - **[前端微组件（UI）开发指南](docs/frontend-ui.md)** — React 19 Module Federation、`@crawler-media/plugin-ui-sdk` / `plugin-ui-kit` 用法与 Vite 约束
 - **[打包、校验与第三方仓库发布](docs/publishing.md)** — 全量自检命令、自托管第三方插件市场源（`registry/index.json`）与 PR 清单
+- **[AI 编程助手规范（AGENTS.md）](AGENTS.md)** — 本仓库硬性规范、目录地图、构建校验命令与开发约束（供 Codex / Claude / Cursor / Antigravity 自动加载）
+- **[AI 插件开发完整指南](docs/ai-plugin-guide.md)** — 面向 AI 辅助从零生成 WASM / 托管子进程插件的单文件权威契约、模板、避坑清单与验收命令
 
 ## 在线仓库地址（Market）
 
