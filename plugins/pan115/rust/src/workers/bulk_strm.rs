@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use crawler_process_plugin_sdk::{LibraryRefreshAction, PluginAction};
 use serde::Deserialize;
 
-use super::{AppState, build_strm_url, ensure_within_allowed_dirs, now_ms};
+use super::fast_strm::crawl_fast_two_stage;
+use super::tree_sync::crawl_via_export_tree;
+use super::{AppState, build_strm_path_url, build_strm_url, ensure_within_allowed_dirs, now_ms};
 use crate::config::{StrmMappingRule, map_cloud_path_to_rel, resolve_mapping_output_dir};
 use crate::store::{CloudEntry, StrmTaskRecord};
 
@@ -162,22 +164,36 @@ async fn execute_bulk_strm(
     let download_subs = req.download_subtitles.unwrap_or(cfg.strm.download_subtitles);
 
     let mode_lower = req.mode.trim().to_ascii_lowercase();
-    let entries = if mode_lower == "db" {
-        state
+    let is_tree_mode = mode_lower == "tree";
+    let entries = match mode_lower.as_str() {
+        "fast" => crawl_fast_two_stage(state, &req.cloud_cid, &req.cloud_dir).await?,
+        "tree" => crawl_via_export_tree(state, &req.cloud_cid, &req.cloud_dir).await?,
+        "db" => state
             .catalog_db
             .list_under_prefix(&req.cloud_dir)
-            .map_err(|e| format!("catalog_db query failed: {e}"))?
-    } else {
-        let force = mode_lower == "api";
-        crawl_via_dir_cache(
-            state,
-            &req.cloud_cid,
-            &req.cloud_dir,
-            force,
-            cfg.strm.dir_cache_ttl_secs,
-            &jump_dirs,
-        )
-        .await?
+            .map_err(|e| format!("catalog_db query failed: {e}"))?,
+        "api" => {
+            crawl_via_dir_cache(
+                state,
+                &req.cloud_cid,
+                &req.cloud_dir,
+                true,
+                cfg.strm.dir_cache_ttl_secs,
+                &jump_dirs,
+            )
+            .await?
+        }
+        _ => {
+            crawl_via_dir_cache(
+                state,
+                &req.cloud_cid,
+                &req.cloud_dir,
+                false,
+                cfg.strm.dir_cache_ttl_secs,
+                &jump_dirs,
+            )
+            .await?
+        }
     };
 
     let mut expected_rel_paths = HashSet::new();
@@ -186,7 +202,11 @@ async fn execute_bulk_strm(
     let mut total = 0u64;
 
     for entry in entries {
-        if entry.is_dir || entry.pick_code.trim().is_empty() {
+        if entry.is_dir {
+            continue;
+        }
+        let has_pick_code = !entry.pick_code.trim().is_empty();
+        if !has_pick_code && !is_tree_mode {
             continue;
         }
         if should_skip_path(&entry.path, &jump_dirs) {
@@ -211,12 +231,21 @@ async fn execute_bulk_strm(
                 .await
                 .map_err(|e| format!("mkdir {} failed: {e}", parent.display()))?;
         }
-        let url = build_strm_url(
-            &cfg.strm.public_base_url,
-            &state.env.plugin_id,
-            &cfg.strm.sign_secret,
-            &entry.pick_code,
-        );
+        let url = if has_pick_code {
+            build_strm_url(
+                &cfg.strm.public_base_url,
+                &state.env.plugin_id,
+                &cfg.strm.sign_secret,
+                &entry.pick_code,
+            )
+        } else {
+            build_strm_path_url(
+                &cfg.strm.public_base_url,
+                &state.env.plugin_id,
+                &cfg.strm.sign_secret,
+                &entry.path,
+            )
+        };
         if write_strm_if_changed(&target_path, &url).await? {
             refresh_abs_paths.push(target_path.to_string_lossy().to_string());
             written += 1;

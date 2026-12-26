@@ -1,7 +1,39 @@
 import type { Json, PluginHostSDK } from "@crawler-media/plugin-ui-sdk";
 
 export type PlayMode = "redirect" | "proxy";
-export type StrmSyncMode = "cache" | "api" | "db";
+export type StrmSyncMode = "fast" | "tree" | "cache" | "api" | "db";
+
+export function strmModeLabel(mode: string): string {
+  switch (mode) {
+    case "fast":
+      return "超快速迭代";
+    case "tree":
+      return "目录树导出";
+    case "api":
+      return "逐层迭代·实时";
+    case "db":
+      return "仅本地缓存";
+    case "cache":
+    default:
+      return "逐层迭代·缓存";
+  }
+}
+
+export function strmModeHint(mode: string): string {
+  switch (mode) {
+    case "fast":
+      return "推荐：Cookie 走 downfolders + 全量文件两阶段；Open API 走扁平递归文件列表并批量写入缓存，生成 pick_code 直连 .strm。";
+    case "tree":
+      return "超大库极速：仅支持 Cookie 通道且需指定子目录，通过导出 UTF-16 目录树生成（临时文件自动清理）；无缓存的条目播放时走签名路径反查。";
+    case "api":
+      return "强制实时逐级目录树递归遍历，忽略本地目录缓存，适合校验目录完整性。";
+    case "db":
+      return "零 API 请求，仅基于本地已缓存目录数据库快速生成 .strm。";
+    case "cache":
+    default:
+      return "逐级目录树递归遍历，优先复用未过期的本地目录缓存。";
+  }
+}
 
 export interface LibraryUploadRule {
   library_id: string;

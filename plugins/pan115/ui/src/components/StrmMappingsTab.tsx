@@ -10,6 +10,8 @@ import {
   formatTs,
   previewMappedPath,
   runStrmMapping,
+  strmModeHint,
+  strmModeLabel,
   updateConfig,
 } from "../api";
 import {
@@ -56,7 +58,7 @@ function makeEmptyRule(
     target_subdir: "",
     output_dir: firstLib ? "" : overview?.writable_dirs[0] ?? "",
     keep_cloud_prefix: false,
-    mode: "cache",
+    mode: "fast",
     jump_dirs: [],
     download_subtitles: false,
     skip_existing_strm: true,
@@ -282,12 +284,8 @@ export function StrmMappingsTab({
                     <div className="cm-p115-row">
                       <span className="cm-p115-dot" data-tone={rule.enabled ? "ok" : undefined} />
                       <strong style={{ fontSize: 14 }}>{rule.name}</strong>
-                      <span className="cm-p115-pill">
-                        {rule.mode === "api"
-                          ? "强制实时"
-                          : rule.mode === "db"
-                            ? "仅本地缓存"
-                            : "缓存优先"}
+                      <span className="cm-p115-pill" data-tone={rule.mode === "fast" || rule.mode === "tree" ? "info" : undefined}>
+                        {strmModeLabel(rule.mode)}
                       </span>
                       {rule.keep_cloud_prefix ? (
                         <span className="cm-p115-pill">保留云盘前缀</span>
@@ -385,7 +383,7 @@ export function StrmMappingsTab({
                         {t.status}
                       </span>
                     </td>
-                    <td className="cm-p115-mono cm-p115-muted">{t.mode}</td>
+                    <td className="cm-p115-muted">{strmModeLabel(t.mode)}</td>
                     <td className="cm-p115-mono">
                       {t.cloud_dir} → {t.output_dir}
                       {t.error ? (
@@ -443,10 +441,13 @@ export function StrmMappingsTab({
               value={draft.mode}
               onChange={(e) => setDraft((d) => ({ ...d, mode: e.target.value as StrmSyncMode }))}
             >
-              <option value="cache">缓存优先（推荐）</option>
-              <option value="api">强制实时（走 115 API）</option>
+              <option value="fast">超快速迭代（全量目录 + 全量文件 · 推荐）</option>
+              <option value="tree">目录树导出（Cookie UTF-16 目录树）</option>
+              <option value="cache">目录树逐层迭代（缓存优先）</option>
+              <option value="api">目录树逐层迭代（强制实时）</option>
               <option value="db">仅本地缓存（零 API）</option>
             </select>
+            <span className="cm-p115-field__hint">{strmModeHint(draft.mode)}</span>
           </label>
         </div>
 

@@ -89,7 +89,7 @@ impl OpenApiDriver {
         self
     }
 
-    async fn pace(&self, url: &str) {
+    pub(super) async fn pace(&self, url: &str) {
         if let Some(limiter) = &self.rate_limiter {
             limiter.wait_for_url(url).await;
         }

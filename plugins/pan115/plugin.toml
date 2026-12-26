@@ -1,7 +1,7 @@
 manifest_version = 1
 id = "cm.pan115"
 name = "115 网盘 STRM"
-version = "1.0.3"
+version = "1.0.6"
 api = "1.0.0"
 runtime = "process"
 license = "MIT"
@@ -19,7 +19,7 @@ writable_dir_slots = ["strm_output"]
 
 [process.binaries.darwin-arm64]
 path = "bin/cm-pan115-darwin-arm64"
-sha256 = "f9b76fdd8a483ee3c599fa00667f8b9272041fc63dead872e2b7660e1ddb7c92"
+sha256 = "ff664b444b25f10cca8575e7fc73bb2a047c0d316066b9568c4657c77a968aff"
 
 [[components]]
 id = "main"

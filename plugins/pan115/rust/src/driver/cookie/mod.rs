@@ -3,6 +3,7 @@
 pub mod appver;
 pub mod checkin;
 pub mod ec115;
+pub mod fast_sync;
 pub mod life_events;
 pub mod m115;
 pub mod qrcode;

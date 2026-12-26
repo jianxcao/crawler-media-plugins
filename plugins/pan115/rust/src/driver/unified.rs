@@ -179,6 +179,45 @@ impl UnifiedDriver {
         self.open_api.read().await.clone()
     }
 
+    pub async fn cookie_driver(&self) -> Option<Arc<CookieDriver>> {
+        self.cookie.read().await.clone()
+    }
+
+    /// Resolve a cloud file or folder path to a `CloudEntry` (Cookie first, Open API fallback).
+    pub async fn resolve_path_to_entry(&self, cloud_path: &str) -> Result<CloudEntry, DriverError> {
+        let norm = format!("/{}", cloud_path.trim().trim_matches('/'));
+        let c = self.cookie.read().await.clone();
+        let obj = if let Some(drv) = c {
+            match drv.resolve_path_to_object(&norm).await {
+                Ok(o) => o,
+                Err(err) => {
+                    let o = self.open_api.read().await.clone();
+                    match o {
+                        Some(odrv) => odrv.resolve_path_to_object(&norm).await?,
+                        None => return Err(err),
+                    }
+                }
+            }
+        } else {
+            let o = self.open_api.read().await.clone();
+            match o {
+                Some(odrv) => odrv.resolve_path_to_object(&norm).await?,
+                None => return Err(DriverError::NotConfigured("no 115 credentials")),
+            }
+        };
+        Ok(CloudEntry {
+            file_id: obj.id,
+            parent_id: obj.parent_id,
+            name: obj.name,
+            path: norm,
+            is_dir: obj.is_dir,
+            size: obj.size,
+            sha1: obj.sha1,
+            pick_code: obj.pick_code,
+            updated_at: obj.updated_at,
+        })
+    }
+
     pub async fn list(&self, parent_id: &str) -> Result<Vec<CloudObject>, DriverError> {
         let c = self.cookie.read().await.clone();
         if let Some(drv) = c {

@@ -214,6 +214,25 @@ impl CatalogDb {
         Ok(row)
     }
 
+    pub fn get_by_path(&self, path: &str) -> Result<Option<CloudEntry>, StoreError> {
+        let trimmed = path.trim().trim_matches('/');
+        let norm = if trimmed.is_empty() {
+            "/".to_string()
+        } else {
+            format!("/{trimmed}")
+        };
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let row = conn
+            .query_row(
+                "SELECT file_id, parent_id, name, path, is_dir, size, sha1, pick_code, updated_at
+                 FROM cloud_entries WHERE path = ?1 LIMIT 1",
+                params![norm],
+                row_to_entry,
+            )
+            .optional()?;
+        Ok(row)
+    }
+
     pub fn list_children(&self, parent_id: &str) -> Result<Vec<CloudEntry>, StoreError> {
         let pid = normalize_cid(parent_id);
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
@@ -399,6 +418,15 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(db.count_entries().unwrap(), 3);
+        assert_eq!(
+            db.get_by_path("/Movies/Demo.mkv").unwrap().unwrap().file_id,
+            "2"
+        );
+        assert_eq!(
+            db.get_by_path("Movies/Demo.mkv").unwrap().unwrap().file_id,
+            "2"
+        );
+        assert!(db.get_by_path("/Movies/Missing.mkv").unwrap().is_none());
         assert_eq!(db.list_children("1").unwrap().len(), 2);
         assert_eq!(db.list_under_prefix("/Movies").unwrap().len(), 2);
         let subs = db

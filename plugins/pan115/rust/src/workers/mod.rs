@@ -3,8 +3,10 @@
 pub mod bulk_strm;
 pub mod cache_dir;
 pub mod checkin;
+pub mod fast_strm;
 pub mod life_events;
 pub mod strm_scheduler;
+pub mod tree_sync;
 pub mod upload;
 
 use std::collections::HashMap;
@@ -290,6 +292,24 @@ pub fn build_strm_url(public_base_url: &str, plugin_id: &str, secret: &str, pick
     }
 }
 
+pub fn build_strm_path_url(
+    public_base_url: &str,
+    plugin_id: &str,
+    secret: &str,
+    cloud_path: &str,
+) -> String {
+    let norm = format!("/{}", cloud_path.trim().trim_matches('/'));
+    let base = public_base_url.trim().trim_end_matches('/');
+    let sig = compute_strm_sig(secret, &norm);
+    let encoded_path = url::form_urlencoded::byte_serialize(norm.as_bytes()).collect::<String>();
+    let raw = format!("{base}/api/v1/plugins/{plugin_id}/public/play/_path?path={encoded_path}&sig={sig}");
+    if Url::parse(&raw).is_ok() {
+        raw
+    } else {
+        format!("http://127.0.0.1:18765/api/v1/plugins/{plugin_id}/public/play/_path?path={encoded_path}&sig={sig}")
+    }
+}
+
 /// Canonicalize `candidate` (or its nearest existing ancestor) and verify it lies inside `allowed_dirs`.
 pub fn ensure_within_allowed_dirs(candidate: &Path, allowed_dirs: &[PathBuf]) -> Result<PathBuf, String> {
     if allowed_dirs.is_empty() {
@@ -357,6 +377,14 @@ mod tests {
         assert!(!verify_strm_sig(secret, "pc_other", &sig));
         assert!(!verify_strm_sig(secret, "pc_abc", "0000"));
         assert!(!verify_strm_sig("", "pc_abc", &sig));
+
+        let url = build_strm_path_url("http://127.0.0.1:18765", "cm.pan115", secret, "/test/Show/E01.mkv");
+        let parsed = Url::parse(&url).unwrap();
+        assert_eq!(parsed.path(), "/api/v1/plugins/cm.pan115/public/play/_path");
+        let qpath = parsed.query_pairs().find(|(k, _)| k == "path").unwrap().1;
+        let qsig = parsed.query_pairs().find(|(k, _)| k == "sig").unwrap().1;
+        assert_eq!(qpath, "/test/Show/E01.mkv");
+        assert!(verify_strm_sig(secret, &qpath, &qsig));
     }
 
     #[test]
