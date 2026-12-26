@@ -29,7 +29,7 @@ pub async fn crawl_fast_two_stage(
             Ok(files) => return Ok(files),
             Err(err) => {
                 if let Some(open) = &has_open {
-                    tracing::warn!(cloud_dir = %cloud_dir, error = %err, "cookie fast sync failed; falling back to open api recursive sync");
+                    tracing::warn!(cloud_dir = %cloud_dir, error = %err, "Cookie 超快速迭代失败，回退至 Open API 递归拉取");
                     return crawl_open_recursive(state, open, root_cid, clean).await;
                 }
                 return Err(err);
@@ -48,7 +48,7 @@ async fn crawl_cookie_two_stage(
     clean_root: &str,
 ) -> Result<Vec<CloudEntry>, String> {
     let cloud_path = format!("/{clean_root}");
-    tracing::info!(cloud_dir = %cloud_path, "starting cookie fast two-stage sync");
+    tracing::info!(cloud_dir = %cloud_path, "开始 Cookie 两阶段超快速迭代");
     let pick_code = cookie
         .get_dir_pick_code(&cloud_path)
         .await
@@ -60,12 +60,12 @@ async fn crawl_cookie_two_stage(
     if root.file_id.is_empty() {
         return Err(format!("downfolders 未返回根目录信息: {cloud_path}"));
     }
-    tracing::info!(cloud_dir = %cloud_path, dirs = dirs.len(), "downfolders loaded");
+    tracing::info!(cloud_dir = %cloud_path, dirs = dirs.len(), "目录树 downfolders 加载完成");
     let files = cookie
         .list_all_files_by_dir_id(&root.file_id)
         .await
         .map_err(|e| format!("show_dir=0 拉取全部文件失败: {e}"))?;
-    tracing::info!(cloud_dir = %cloud_path, files = files.len(), "files listed");
+    tracing::info!(cloud_dir = %cloud_path, files = files.len(), "全量文件列表拉取完成");
 
     let mut db_batch = Vec::with_capacity(dirs.len() + files.len() + 1);
     db_batch.push(CloudEntry {
@@ -110,7 +110,7 @@ async fn crawl_cookie_two_stage(
         } else if let Some(rel) = find_rel_path(&f.parent_id, &root.file_id, &dirs) {
             format!("{}/{}", join_clean(clean_root, &rel), f.name)
         } else {
-            tracing::warn!(name = %f.name, pid = %f.parent_id, "fast sync skipping file with unknown parent");
+            tracing::warn!(name = %f.name, pid = %f.parent_id, "跳过父目录缺失的文件");
             continue;
         };
         let entry = CloudEntry {
@@ -129,12 +129,15 @@ async fn crawl_cookie_two_stage(
     }
 
     // Do NOT touch `dir_sync_state`: bulk snapshots do not guarantee per-dir browse TTL semantics.
-    let _ = state.catalog_db.upsert_batch(&db_batch);
+    let db = state.catalog_db.clone();
+    let batch_len = db_batch.len();
+    let _ = tokio::task::spawn_blocking(move || db.upsert_batch(&db_batch)).await;
     tracing::info!(
         cloud_dir = %cloud_path,
         dirs = dirs.len(),
         files = file_entries.len(),
-        "cookie fast two-stage sync completed"
+        cached = batch_len,
+        "Cookie 两阶段超快速迭代完成并写入目录缓存"
     );
     Ok(file_entries)
 }
@@ -224,12 +227,13 @@ async fn crawl_open_recursive(
     let mut db_batch: Vec<CloudEntry> = pending_dirs.into_values().collect();
     db_batch.extend(file_entries.iter().cloned());
     if !db_batch.is_empty() {
-        let _ = state.catalog_db.upsert_batch(&db_batch);
+        let db = state.catalog_db.clone();
+        let _ = tokio::task::spawn_blocking(move || db.upsert_batch(&db_batch)).await;
     }
     tracing::info!(
         cloud_dir = %clean_root,
         files = file_entries.len(),
-        "open api recursive fast sync completed"
+        "Open API 递归迭代完成并写入目录缓存"
     );
     Ok(file_entries)
 }

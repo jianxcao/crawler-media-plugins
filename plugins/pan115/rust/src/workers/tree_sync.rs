@@ -154,7 +154,7 @@ pub async fn crawl_via_export_tree(
             .map_err(|e| format!("获取目录 cid 失败: {e}"))?
     };
 
-    tracing::info!(cloud_dir = %cloud_dir, cid = %dir_id, "starting 115 export_dir tree sync");
+    tracing::info!(cloud_dir = %cloud_dir, cid = %dir_id, "开始 115 目录树导出同步");
     let export_id = cookie
         .export_dir(&dir_id, "0")
         .await
@@ -167,7 +167,7 @@ pub async fn crawl_via_export_tree(
         cloud_dir = %cloud_dir,
         export_id = %export_id,
         file_id = %exported.file_id,
-        "export_dir ready, downloading tree"
+        "目录树导出就绪，开始下载"
     );
 
     let tmp_path = state
@@ -235,7 +235,7 @@ pub async fn crawl_via_export_tree(
         let fid = exported.file_id.clone();
         tokio::spawn(async move {
             if let Err(err) = cookie_del.delete(&[fid.clone()]).await {
-                tracing::warn!(file_id = %fid, error = %err, "failed to delete cloud export tree file");
+                tracing::warn!(file_id = %fid, error = %err, "删除云端临时导出目录树文件失败");
             }
         });
     }
@@ -246,7 +246,7 @@ pub async fn crawl_via_export_tree(
     let bytes = read_res.map_err(|e| format!("读取目录树文件失败: {e}"))?;
 
     let file_paths = parse_tree_entries(&bytes, cloud_dir);
-    tracing::info!(cloud_dir = %cloud_dir, files = file_paths.len(), "parsed export_dir tree");
+    tracing::info!(cloud_dir = %cloud_dir, files = file_paths.len(), "目录树文件解析完成");
 
     let mut entries = Vec::with_capacity(file_paths.len());
     for path in file_paths {

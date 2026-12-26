@@ -5,7 +5,9 @@ import {
   type PluginLogEntry,
   clearPluginLogs,
   copyToClipboard,
+  fetchPluginLogLevel,
   fetchPluginLogs,
+  setPluginLogLevel,
 } from "../api";
 import { CopyIcon, RefreshIcon, SearchIcon, TerminalIcon, TrashIcon } from "../icons";
 import { Tooltip } from "./Tooltip";
@@ -51,6 +53,8 @@ export function LogsTab({
   const [newestFirst, setNewestFirst] = useState(true);
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [loading, setLoading] = useState(false);
+  const [runtimeLevel, setRuntimeLevel] = useState<"info" | "debug">("info");
+  const [levelBusy, setLevelBusy] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -72,6 +76,32 @@ export function LogsTab({
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    fetchPluginLogLevel(host)
+      .then((res) => {
+        setRuntimeLevel(res.level.toLowerCase() === "debug" ? "debug" : "info");
+      })
+      .catch(() => {
+        // ignore if unsupported
+      });
+  }, [host]);
+
+  const handleToggleRuntimeLevel = async () => {
+    const next = runtimeLevel === "debug" ? "info" : "debug";
+    setLevelBusy(true);
+    try {
+      const res = await setPluginLogLevel(host, next);
+      const effective = res.level.toLowerCase() === "debug" ? "debug" : "info";
+      setRuntimeLevel(effective);
+      onMessage(`已切换插件运行日志级别为 ${effective.toUpperCase()}`);
+      await load();
+    } catch (err) {
+      onError((err as Error).message || "切换日志级别失败");
+    } finally {
+      setLevelBusy(false);
+    }
+  };
 
   useEffect(() => {
     if (!autoRefresh) return;
@@ -128,6 +158,18 @@ export function LogsTab({
         </div>
 
         <div className="cm-p115-row" style={{ gap: 6, flexWrap: "wrap" }}>
+          <Tooltip content="动态切换插件进程日志级别（无需重启）">
+            <button
+              type="button"
+              className="cm-p115-btn"
+              disabled={levelBusy}
+              data-active={runtimeLevel === "debug" ? "true" : "false"}
+              onClick={() => void handleToggleRuntimeLevel()}
+            >
+              <span>日志级别：{runtimeLevel.toUpperCase()}</span>
+            </button>
+          </Tooltip>
+
           <button
             type="button"
             className="cm-p115-btn"

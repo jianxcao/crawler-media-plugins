@@ -526,7 +526,7 @@ async fn plugin_health_play_redirect_proxy_upload_checkin_and_life_events() {
             Duration::from_secs(60),
         )
         .await;
-    let strm_res: serde_json::Value = client
+    let strm_resp = client
         .post(format!("{base}/admin/strm/generate"))
         .json(&json!({
             "mode": "cache",
@@ -540,10 +540,11 @@ async fn plugin_health_play_redirect_proxy_upload_checkin_and_life_events() {
         }))
         .send()
         .await
-        .unwrap()
-        .json()
-        .await
         .unwrap();
+    assert_eq!(strm_resp.status(), StatusCode::ACCEPTED);
+    let strm_init: serde_json::Value = strm_resp.json().await.unwrap();
+    assert_eq!(strm_init["status"], "running");
+    let strm_res = wait_strm_task_done(&client, &base, strm_init["id"].as_str().unwrap()).await;
     assert_eq!(strm_res["status"], "completed");
     assert!(strm_dir.path().join("Keep.strm").exists());
     assert!(strm_dir.path().join("Keep.srt").exists());
@@ -693,19 +694,51 @@ async fn plugin_health_play_redirect_proxy_upload_checkin_and_life_events() {
         .await
         .unwrap();
     assert_eq!(put_cfg.status(), StatusCode::OK);
-    let run_map: serde_json::Value = client
+    let run_map_resp = client
         .post(format!("{base}/admin/strm/mappings/map-china/run"))
         .json(&json!({ "mode": "db" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(run_map_resp.status(), StatusCode::ACCEPTED);
+    let run_map_init: serde_json::Value = run_map_resp.json().await.unwrap();
+    assert_eq!(run_map_init["status"], "running");
+    let run_map = wait_strm_task_done(&client, &base, run_map_init["id"].as_str().unwrap()).await;
+    assert_eq!(run_map["status"], "completed");
+    assert_eq!(run_map["written_files"], 1);
+    assert!(target_dir.join("Show/E01.strm").exists());
+    assert!(!target_dir.join("disk/media/china/Show/E01.strm").exists());
+
+    // Log level API roundtrip
+    let lvl_get: serde_json::Value = client
+        .get(format!("{base}/admin/logs/level"))
         .send()
         .await
         .unwrap()
         .json()
         .await
         .unwrap();
-    assert_eq!(run_map["status"], "completed");
-    assert_eq!(run_map["written_files"], 1);
-    assert!(target_dir.join("Show/E01.strm").exists());
-    assert!(!target_dir.join("disk/media/china/Show/E01.strm").exists());
+    assert_eq!(lvl_get["level"], "info");
+    let lvl_put: serde_json::Value = client
+        .put(format!("{base}/admin/logs/level"))
+        .json(&json!({ "level": "debug" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(lvl_put["level"], "debug");
+    let lvl_back: serde_json::Value = client
+        .put(format!("{base}/admin/logs/level"))
+        .json(&json!({ "level": "info" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(lvl_back["level"], "info");
 
     // 12. Overview exposes runtime_mode & suggested_public_base_url; admin cookie raw copy works.
     let ov: serde_json::Value = client
@@ -734,4 +767,26 @@ async fn plugin_health_play_redirect_proxy_upload_checkin_and_life_events() {
         .await
         .unwrap();
     assert_eq!(raw_ck["cookie"], "UID=demo; CID=cid123; SEID=seid456");
+}
+
+async fn wait_strm_task_done(
+    client: &reqwest::Client,
+    base: &str,
+    task_id: &str,
+) -> serde_json::Value {
+    for _ in 0..100 {
+        let task: serde_json::Value = client
+            .get(format!("{base}/admin/strm/tasks/{task_id}"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        if task["status"] != "running" {
+            return task;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("STRM task {task_id} did not finish within timeout");
 }

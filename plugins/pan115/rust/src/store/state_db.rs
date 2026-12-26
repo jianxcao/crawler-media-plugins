@@ -465,6 +465,32 @@ impl StateDb {
         Ok(())
     }
 
+    pub fn get_strm_task(&self, id: &str) -> Result<Option<StrmTaskRecord>, StoreError> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(conn
+            .query_row(
+                "SELECT id, mode, cloud_dir, output_dir, status, total_files, written_files, deleted_files,
+                        error, created_at, updated_at
+                 FROM strm_tasks WHERE id = ?1",
+                params![id],
+                row_to_strm_task,
+            )
+            .optional()?)
+    }
+
+    pub fn mark_interrupted_strm_tasks(&self, now_ms: i64) -> Result<usize, StoreError> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let changed = conn.execute(
+            "UPDATE strm_tasks
+             SET status = 'failed',
+                 error = '任务因进程重启或连接中断未完成',
+                 updated_at = ?1
+             WHERE status = 'running'",
+            params![now_ms],
+        )?;
+        Ok(changed)
+    }
+
     pub fn list_strm_tasks(&self, limit: usize) -> Result<Vec<StrmTaskRecord>, StoreError> {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let mut stmt = conn.prepare(
@@ -473,27 +499,29 @@ impl StateDb {
              FROM strm_tasks ORDER BY created_at DESC LIMIT ?1",
         )?;
         let rows = stmt
-            .query_map(params![limit.clamp(1, 200) as i64], |r| {
-                let total: i64 = r.get(5)?;
-                let written: i64 = r.get(6)?;
-                let deleted: i64 = r.get(7)?;
-                Ok(StrmTaskRecord {
-                    id: r.get(0)?,
-                    mode: r.get(1)?,
-                    cloud_dir: r.get(2)?,
-                    output_dir: r.get(3)?,
-                    status: r.get(4)?,
-                    total_files: total.max(0) as u64,
-                    written_files: written.max(0) as u64,
-                    deleted_files: deleted.max(0) as u64,
-                    error: r.get(8)?,
-                    created_at: r.get(9)?,
-                    updated_at: r.get(10)?,
-                })
-            })?
+            .query_map(params![limit.clamp(1, 200) as i64], row_to_strm_task)?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
     }
+}
+
+fn row_to_strm_task(r: &rusqlite::Row<'_>) -> rusqlite::Result<StrmTaskRecord> {
+    let total: i64 = r.get(5)?;
+    let written: i64 = r.get(6)?;
+    let deleted: i64 = r.get(7)?;
+    Ok(StrmTaskRecord {
+        id: r.get(0)?,
+        mode: r.get(1)?,
+        cloud_dir: r.get(2)?,
+        output_dir: r.get(3)?,
+        status: r.get(4)?,
+        total_files: total.max(0) as u64,
+        written_files: written.max(0) as u64,
+        deleted_files: deleted.max(0) as u64,
+        error: r.get(8)?,
+        created_at: r.get(9)?,
+        updated_at: r.get(10)?,
+    })
 }
 
 fn row_to_upload_job(r: &rusqlite::Row<'_>) -> rusqlite::Result<UploadJobRecord> {
@@ -603,5 +631,38 @@ mod tests {
         assert_eq!((ci_del, ev_del), (1, 1));
         assert!(db.list_checkin_history(10).unwrap().is_empty());
         assert!(db.list_life_events(10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn state_db_marks_only_running_strm_tasks_interrupted() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = StateDb::open(dir.path()).unwrap();
+        let make = |id: &str, status: &str| StrmTaskRecord {
+            id: id.into(),
+            mode: "fast".into(),
+            cloud_dir: "/disk/media".into(),
+            output_dir: "/tmp/strm".into(),
+            status: status.into(),
+            total_files: 0,
+            written_files: 0,
+            deleted_files: 0,
+            error: None,
+            created_at: 100,
+            updated_at: 100,
+        };
+        db.upsert_strm_task(&make("t-run", "running")).unwrap();
+        db.upsert_strm_task(&make("t-ok", "completed")).unwrap();
+
+        let count = db.mark_interrupted_strm_tasks(200).unwrap();
+        assert_eq!(count, 1);
+
+        let running = db.get_strm_task("t-run").unwrap().unwrap();
+        assert_eq!(running.status, "failed");
+        assert!(running.error.unwrap().contains("中断"));
+        assert_eq!(running.updated_at, 200);
+
+        let ok = db.get_strm_task("t-ok").unwrap().unwrap();
+        assert_eq!(ok.status, "completed");
+        assert!(ok.error.is_none());
     }
 }

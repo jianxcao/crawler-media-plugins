@@ -8,20 +8,20 @@
       "content_type": "application/javascript"
     },
     {
-      "path": "ui/assets/App-BTwxvMqV.js",
-      "sha256": "361929744ce128863c952ea0f26aa43e8e3f9c15fcd25611e51ff7ce65b25798",
+      "path": "ui/assets/App-D0mjJl5s.js",
+      "sha256": "8b25218d08b9fa7c2bdeb9182591b359261892bf4f73852f27f8952f1e56fb03",
       "size": 159,
       "content_type": "application/javascript"
     },
     {
-      "path": "ui/assets/Config-WUMwA9JO.js",
-      "sha256": "629ac00c7075f08f10011ca27b00873949cd3bee417c5b00328e4edd236a3b3d",
+      "path": "ui/assets/Config-9GAbOKJU.js",
+      "sha256": "e90d87f8ecd4a81098a159f8864b98c9bdeb8dc652936b90c551a899237a4da1",
       "size": 11210,
       "content_type": "application/javascript"
     },
     {
-      "path": "ui/assets/Dashboard-BtpSCXrz.js",
-      "sha256": "7a8474c0b1efee3c770dd1362c5753ea314fbf207ca5253a4ff9f02be4d3b808",
+      "path": "ui/assets/Dashboard--ex3NTJZ.js",
+      "sha256": "b9672d9c15dcc20959682b0235dcf48c43fb72b73d5b8880294d620982e5e8df",
       "size": 3355,
       "content_type": "application/javascript"
     },
@@ -38,9 +38,9 @@
       "content_type": "application/javascript"
     },
     {
-      "path": "ui/assets/icons-Cy9v4nbk.js",
-      "sha256": "792be6234a814ec0add3242b63588fe022d155604bd5dad6885aafedef0b3e5c",
-      "size": 16347,
+      "path": "ui/assets/icons-CwwCYb7G.js",
+      "sha256": "ba8172bebed5eef01ab2fa90bfb354dbe5c173747d41b38876dd965da637b764",
+      "size": 16497,
       "content_type": "application/javascript"
     },
     {
@@ -56,9 +56,9 @@
       "content_type": "application/javascript"
     },
     {
-      "path": "ui/assets/Page-Cu1KsVgn.js",
-      "sha256": "5075af1a5a45a01ee899a20c91500856713dacd556e0345087c3335208c1d96f",
-      "size": 113865,
+      "path": "ui/assets/Page-BEBek2Wc.js",
+      "sha256": "24bb43d4e3409350ca83fe38a4c03862a5f7f70c8decc1a30f1b65ada76aa73e",
+      "size": 115357,
       "content_type": "application/javascript"
     },
     {
@@ -69,7 +69,7 @@
     },
     {
       "path": "ui/assets/remoteEntry.js",
-      "sha256": "afe89200877f7bd6157b0f7767aeadd0718a83d47913bcdd71a5732c6f707050",
+      "sha256": "df356c9d4566c11eb6c9c7f2d91c5e825373f77eec3395df212171c59fffbced",
       "size": 23716,
       "content_type": "application/javascript"
     },
@@ -80,8 +80,8 @@
       "content_type": "text/css"
     },
     {
-      "path": "ui/assets/Tooltip-Dv5ZE2h6.js",
-      "sha256": "e12d0ae99d10316ab86e752c9cec00328cb4c920b782f087b48a42f23d60e0aa",
+      "path": "ui/assets/Tooltip-qcefmKpB.js",
+      "sha256": "c6c31803c98dbc34896e8133b6fae0a3ae4ecf73e00bf86955f19541036fd896",
       "size": 53867,
       "content_type": "application/javascript"
     },

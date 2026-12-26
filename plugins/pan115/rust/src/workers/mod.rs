@@ -26,7 +26,7 @@ use url::Url;
 use crate::config::Pan115Config;
 use crate::driver::UnifiedDriver;
 use crate::driver::open_api::{OpenTokenState, TokenRefreshedCallback};
-use crate::log_buffer::LogBuffer;
+use crate::log_buffer::{LogBuffer, LogLevelControl};
 use crate::store::{CatalogDb, StateDb, UploadJobRecord};
 use cache_dir::DirCacheManager;
 
@@ -46,7 +46,7 @@ impl SqliteActionStore {
 impl ActionStore for SqliteActionStore {
     fn push(&self, action: PluginAction) {
         if let Err(err) = self.state_db.record_action(&action, now_ms()) {
-            tracing::error!(action_id = %action.action_id(), error = %err, "failed to persist plugin action");
+            tracing::error!(action_id = %action.action_id(), error = %err, "持久化宿主动作失败");
         }
     }
 
@@ -57,7 +57,7 @@ impl ActionStore for SqliteActionStore {
                 items
             }
             Err(err) => {
-                tracing::error!(error = %err, "failed to load unacked actions");
+                tracing::error!(error = %err, "读取待确认宿主动作失败");
                 Vec::new()
             }
         }
@@ -83,7 +83,7 @@ impl ActionStore for SqliteActionStore {
         {
             Ok(()) => true,
             Err(err) => {
-                tracing::error!(action_id = %action_id, error = %err, "failed to ack plugin action");
+                tracing::error!(action_id = %action_id, error = %err, "确认宿主动作失败");
                 false
             }
         }
@@ -110,16 +110,26 @@ pub struct AppState {
     pub cookie_qr_apps: Arc<RwLock<HashMap<String, String>>>,
     /// In-memory structured tracing ring buffer for the plugin UI logs tab.
     pub log_buffer: LogBuffer,
+    /// Dynamic runtime log level handle for `tracing_subscriber`.
+    pub log_level: LogLevelControl,
 }
 
 impl AppState {
     pub async fn init(env: PluginRuntimeEnv) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
-        Self::init_with_logs(env, LogBuffer::default()).await
+        Self::init_with_logging(env, LogBuffer::default(), LogLevelControl::default()).await
     }
 
     pub async fn init_with_logs(
         env: PluginRuntimeEnv,
         log_buffer: LogBuffer,
+    ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        Self::init_with_logging(env, log_buffer, LogLevelControl::default()).await
+    }
+
+    pub async fn init_with_logging(
+        env: PluginRuntimeEnv,
+        log_buffer: LogBuffer,
+        log_level: LogLevelControl,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let listen_base = match &env.listen {
             ListenTarget::Tcp(addr) => {
@@ -139,6 +149,14 @@ impl AppState {
         let cfg = Pan115Config::load_or_create_with_base(&env.data_dir, &listen_base)?;
         let catalog_db = CatalogDb::open(&env.data_dir)?;
         let state_db = StateDb::open(&env.data_dir)?;
+        if let Ok(interrupted) = state_db.mark_interrupted_strm_tasks(now_ms())
+            && interrupted > 0
+        {
+            tracing::warn!(
+                count = interrupted,
+                "检测到上次未完成的 STRM 同步任务，已标记为中断失败"
+            );
+        }
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(60))
             .pool_max_idle_per_host(8)
@@ -163,6 +181,7 @@ impl AppState {
             open_qr_verifiers: Arc::new(RwLock::new(HashMap::new())),
             cookie_qr_apps: Arc::new(RwLock::new(HashMap::new())),
             log_buffer,
+            log_level,
         };
         let cb = state.open_token_refreshed_callback();
         state.driver.reload_from_config(&cfg, Some(cb)).await;
@@ -182,7 +201,7 @@ impl AppState {
                     guard.open_api.refresh_token = tokens.refresh_token;
                     guard.open_api.token_expires_at = tokens.expires_at;
                     if let Err(err) = guard.save_atomic(&data_dir) {
-                        tracing::error!(error = %err, "failed to persist refreshed open api tokens");
+                        tracing::error!(error = %err, "持久化刷新后的 Open API Token 失败");
                     }
                 });
             }

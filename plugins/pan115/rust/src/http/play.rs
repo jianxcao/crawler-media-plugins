@@ -116,7 +116,7 @@ async fn handle_play_by_path(
                 return (StatusCode::SERVICE_UNAVAILABLE, msg).into_response();
             }
             Err(err) => {
-                tracing::warn!(path = %norm_path, error = %err, "failed to resolve cloud path for playback");
+                tracing::warn!(path = %norm_path, error = %err, "播放时反查云盘路径失败");
                 return (StatusCode::BAD_GATEWAY, err.to_string()).into_response();
             }
         },
@@ -149,7 +149,7 @@ async fn serve_pick_code_playback(
             return (StatusCode::BAD_GATEWAY, msg).into_response();
         }
         Err(err) => {
-            tracing::warn!(pick_code = %pick_code, error = %err, "failed to resolve 115 download link");
+            tracing::warn!(pick_code = %pick_code, error = %err, "解析 115 下载直链失败");
             return (StatusCode::BAD_GATEWAY, err.to_string()).into_response();
         }
     };
@@ -193,7 +193,7 @@ async fn proxy_stream(
     let resp = match req.send().await {
         Ok(r) => r,
         Err(err) => {
-            tracing::warn!(error = %err, "upstream proxy request failed");
+            tracing::warn!(error = %err, "上游流媒体代理请求失败");
             return (StatusCode::BAD_GATEWAY, err.to_string()).into_response();
         }
     };

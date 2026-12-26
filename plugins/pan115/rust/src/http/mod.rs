@@ -63,7 +63,7 @@ async fn handle_event(State(state): State<AppState>, Json(event): Json<HostEvent
         HostEvent::HostLibrariesUpdated(ev) => {
             let count = ev.library_roots.len();
             *state.library_roots.write().await = ev.library_roots;
-            tracing::info!(event_id = %ev.event_id, libraries = count, "updated library roots snapshot");
+            tracing::info!(event_id = %ev.event_id, libraries = count, "已更新宿主媒体库根目录快照");
             (
                 StatusCode::OK,
                 Json(serde_json::json!({

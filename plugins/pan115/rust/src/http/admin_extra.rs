@@ -1,6 +1,6 @@
 //! Extra admin handlers for share transfer, offline downloads, check-in, and life events.
 
-use axum::extract::{Query, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -26,6 +26,11 @@ pub fn router(state: AppState) -> Router {
         .route("/admin/life-events/list", get(life_events_list))
         .route("/admin/logs", get(plugin_logs_list))
         .route("/admin/logs/clear", post(plugin_logs_clear))
+        .route(
+            "/admin/logs/level",
+            get(plugin_logs_level_get).put(plugin_logs_level_set),
+        )
+        .route("/admin/strm/tasks/{id}", get(get_strm_task))
         .with_state(state)
 }
 
@@ -186,4 +191,34 @@ async fn plugin_logs_list(
 async fn plugin_logs_clear(State(state): State<AppState>) -> ApiResult {
     state.log_buffer.clear();
     Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+async fn plugin_logs_level_get(State(state): State<AppState>) -> ApiResult {
+    Ok(Json(serde_json::json!({ "level": state.log_level.current() })))
+}
+
+#[derive(Deserialize)]
+struct SetLogLevelReq {
+    level: String,
+}
+
+async fn plugin_logs_level_set(
+    State(state): State<AppState>,
+    Json(req): Json<SetLogLevelReq>,
+) -> ApiResult {
+    let level = state
+        .log_level
+        .set_level(&req.level)
+        .map_err(|e| err_json(StatusCode::BAD_REQUEST, e))?;
+    tracing::info!(level = %level, "已切换运行日志级别");
+    Ok(Json(serde_json::json!({ "ok": true, "level": level })))
+}
+
+async fn get_strm_task(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult {
+    let task = state
+        .state_db
+        .get_strm_task(&id)
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, e))?
+        .ok_or_else(|| err_json(StatusCode::NOT_FOUND, format!("未找到 STRM 任务：{id}")))?;
+    Ok(Json(serde_json::to_value(task).unwrap_or_default()))
 }

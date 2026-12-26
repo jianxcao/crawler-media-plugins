@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use crawler_process_plugin_sdk::{LibraryRefreshAction, PluginAction};
 use serde::Deserialize;
@@ -39,12 +40,12 @@ pub struct BulkStrmRequest {
     pub skip_existing_strm: Option<bool>,
 }
 
-/// Resolve a `StrmMappingRule` to its local output path and execute a bulk `.strm` sync.
-pub async fn run_strm_mapping(
-    state: AppState,
+/// Resolve a `StrmMappingRule` to its local output path and build a `BulkStrmRequest`.
+async fn build_mapping_request(
+    state: &AppState,
     rule: StrmMappingRule,
     mode_override: Option<String>,
-) -> Result<StrmTaskRecord, String> {
+) -> Result<BulkStrmRequest, String> {
     let roots = state.library_roots.read().await.clone();
     let output_dir = resolve_mapping_output_dir(&rule, &roots)?;
     let mode = mode_override
@@ -56,7 +57,7 @@ pub async fn run_strm_mapping(
                 rule.mode.clone()
             }
         });
-    let req = BulkStrmRequest {
+    Ok(BulkStrmRequest {
         mode,
         cloud_cid: if rule.cloud_cid.trim().is_empty() {
             "0".into()
@@ -72,8 +73,27 @@ pub async fn run_strm_mapping(
         jump_dirs: (!rule.jump_dirs.is_empty()).then_some(rule.jump_dirs),
         download_subtitles: Some(rule.download_subtitles),
         skip_existing_strm: Some(rule.skip_existing_strm),
-    };
+    })
+}
+
+/// Resolve a `StrmMappingRule` to its local output path and execute a bulk `.strm` sync synchronously.
+pub async fn run_strm_mapping(
+    state: AppState,
+    rule: StrmMappingRule,
+    mode_override: Option<String>,
+) -> Result<StrmTaskRecord, String> {
+    let req = build_mapping_request(&state, rule, mode_override).await?;
     run_bulk_strm(state, req).await
+}
+
+/// Resolve a `StrmMappingRule`, persist a `running` task, and spawn the sync in the background.
+pub async fn spawn_strm_mapping(
+    state: AppState,
+    rule: StrmMappingRule,
+    mode_override: Option<String>,
+) -> Result<StrmTaskRecord, String> {
+    let req = build_mapping_request(&state, rule, mode_override).await?;
+    spawn_bulk_strm(state, req).await
 }
 
 fn default_mode() -> String {
@@ -86,20 +106,19 @@ fn default_cloud_dir() -> String {
     "/".into()
 }
 
-pub async fn run_bulk_strm(
-    state: AppState,
-    req: BulkStrmRequest,
-) -> Result<StrmTaskRecord, String> {
+fn prepare_bulk_strm(
+    state: &AppState,
+    req: &BulkStrmRequest,
+) -> Result<(StrmTaskRecord, PathBuf), String> {
     let allowed = state.allowed_writable_dirs();
     let output_dir = ensure_within_allowed_dirs(Path::new(req.output_dir.trim()), &allowed)?;
-    tokio::fs::create_dir_all(&output_dir)
-        .await
-        .map_err(|e| format!("failed to create output_dir {}: {e}", output_dir.display()))?;
+    std::fs::create_dir_all(&output_dir)
+        .map_err(|e| format!("创建输出目录 {} 失败: {e}", output_dir.display()))?;
 
     let task_id = uuid::Uuid::new_v4().to_string();
     let now = now_ms();
-    let mut task = StrmTaskRecord {
-        id: task_id.clone(),
+    let task = StrmTaskRecord {
+        id: task_id,
         mode: req.mode.clone(),
         cloud_dir: req.cloud_dir.clone(),
         output_dir: output_dir.to_string_lossy().to_string(),
@@ -112,27 +131,63 @@ pub async fn run_bulk_strm(
         updated_at: now,
     };
     let _ = state.state_db.upsert_strm_task(&task);
+    Ok((task, output_dir))
+}
+
+/// Validate output dir, persist a `running` task, and execute in a detached background task.
+pub async fn spawn_bulk_strm(
+    state: AppState,
+    req: BulkStrmRequest,
+) -> Result<StrmTaskRecord, String> {
+    let (task, output_dir) = prepare_bulk_strm(&state, &req)?;
+    let ret = task.clone();
+    let state_bg = state.clone();
+    tokio::spawn(async move {
+        let _ = execute_and_finalize_bulk_strm(state_bg, req, output_dir, task).await;
+    });
+    Ok(ret)
+}
+
+pub async fn run_bulk_strm(
+    state: AppState,
+    req: BulkStrmRequest,
+) -> Result<StrmTaskRecord, String> {
+    let (task, output_dir) = prepare_bulk_strm(&state, &req)?;
+    execute_and_finalize_bulk_strm(state, req, output_dir, task).await
+}
+
+async fn execute_and_finalize_bulk_strm(
+    state: AppState,
+    req: BulkStrmRequest,
+    output_dir: PathBuf,
+    mut task: StrmTaskRecord,
+) -> Result<StrmTaskRecord, String> {
+    let started = Instant::now();
     tracing::info!(
         task_id = %task.id,
         mode = %task.mode,
         cloud_dir = %task.cloud_dir,
         output_dir = %task.output_dir,
-        "bulk strm task started"
+        "开始批量生成 STRM 任务"
     );
 
     let _guard = state.track_job();
     match execute_bulk_strm(&state, &req, &output_dir, &mut task).await {
-        Ok(sub_count) => {
+        Ok((sub_count, skipped)) => {
             task.status = "completed".into();
             task.updated_at = now_ms();
             let _ = state.state_db.upsert_strm_task(&task);
             tracing::info!(
                 task_id = %task.id,
                 mode = %task.mode,
+                cloud_dir = %task.cloud_dir,
+                total = task.total_files,
                 written = task.written_files,
+                skipped = skipped,
                 deleted = task.deleted_files,
                 subtitles = sub_count,
-                "bulk strm task completed"
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                "批量生成 STRM 任务完成"
             );
             Ok(task)
         }
@@ -145,8 +200,9 @@ pub async fn run_bulk_strm(
                 task_id = %task.id,
                 mode = %task.mode,
                 cloud_dir = %task.cloud_dir,
+                elapsed_ms = started.elapsed().as_millis() as u64,
                 error = %err,
-                "bulk strm task failed"
+                "批量生成 STRM 任务失败"
             );
             Err(err)
         }
@@ -158,7 +214,7 @@ async fn execute_bulk_strm(
     req: &BulkStrmRequest,
     output_dir: &Path,
     task: &mut StrmTaskRecord,
-) -> Result<u64, String> {
+) -> Result<(u64, u64), String> {
     let cfg = state.config.read().await.clone();
     let media_exts: HashSet<String> = cfg
         .strm
@@ -213,6 +269,7 @@ async fn execute_bulk_strm(
     let mut expected_rel_paths = HashSet::new();
     let mut refresh_abs_paths = Vec::new();
     let mut written = 0u64;
+    let mut skipped = 0u64;
     let mut total = 0u64;
 
     for entry in entries {
@@ -238,31 +295,47 @@ async fn execute_bulk_strm(
         let target_path = output_dir.join(&strm_rel);
         expected_rel_paths.insert(strm_rel.clone());
         if skip_existing && target_path.exists() {
-            continue;
-        }
-        if let Some(parent) = target_path.parent() {
-            tokio::fs::create_dir_all(parent)
-                .await
-                .map_err(|e| format!("mkdir {} failed: {e}", parent.display()))?;
-        }
-        let url = if has_pick_code {
-            build_strm_url(
-                &cfg.strm.public_base_url,
-                &state.env.plugin_id,
-                &cfg.strm.sign_secret,
-                &entry.pick_code,
-            )
+            skipped += 1;
         } else {
-            build_strm_path_url(
-                &cfg.strm.public_base_url,
-                &state.env.plugin_id,
-                &cfg.strm.sign_secret,
-                &entry.path,
-            )
-        };
-        if write_strm_if_changed(&target_path, &url).await? {
-            refresh_abs_paths.push(target_path.to_string_lossy().to_string());
-            written += 1;
+            if let Some(parent) = target_path.parent() {
+                tokio::fs::create_dir_all(parent)
+                    .await
+                    .map_err(|e| format!("创建目录 {} 失败: {e}", parent.display()))?;
+            }
+            let url = if has_pick_code {
+                build_strm_url(
+                    &cfg.strm.public_base_url,
+                    &state.env.plugin_id,
+                    &cfg.strm.sign_secret,
+                    &entry.pick_code,
+                )
+            } else {
+                build_strm_path_url(
+                    &cfg.strm.public_base_url,
+                    &state.env.plugin_id,
+                    &cfg.strm.sign_secret,
+                    &entry.path,
+                )
+            };
+            if write_strm_if_changed(&target_path, &url).await? {
+                refresh_abs_paths.push(target_path.to_string_lossy().to_string());
+                written += 1;
+            } else {
+                skipped += 1;
+            }
+        }
+        if total.is_multiple_of(2000) {
+            task.total_files = total;
+            task.written_files = written;
+            task.updated_at = now_ms();
+            let _ = state.state_db.upsert_strm_task(task);
+            tracing::info!(
+                task_id = %task.id,
+                processed = total,
+                written = written,
+                skipped = skipped,
+                "正在批量生成 STRM 文件"
+            );
         }
     }
 
@@ -270,10 +343,23 @@ async fn execute_bulk_strm(
     task.written_files = written;
 
     if req.prune_stale {
-        let deleted_paths =
-            prune_stale_strm_files(output_dir, &expected_rel_paths, cfg.strm.delete_guard_ratio)
-                .await?;
+        let prune_root = resolve_prune_root(output_dir, &req.cloud_dir, req.keep_cloud_prefix);
+        let deleted_paths = prune_stale_strm_files(
+            output_dir,
+            &prune_root,
+            &expected_rel_paths,
+            cfg.strm.delete_guard_ratio,
+        )
+        .await?;
         task.deleted_files = deleted_paths.len() as u64;
+        if task.deleted_files > 0 {
+            tracing::info!(
+                task_id = %task.id,
+                prune_root = %prune_root.display(),
+                deleted = task.deleted_files,
+                "已清理失效的本地 STRM 文件"
+            );
+        }
         for p in deleted_paths {
             refresh_abs_paths.push(p.to_string_lossy().to_string());
         }
@@ -294,6 +380,7 @@ async fn execute_bulk_strm(
     }
 
     if !refresh_abs_paths.is_empty() {
+        let count = refresh_abs_paths.len();
         state.enqueue_action(PluginAction::LibraryRefresh(LibraryRefreshAction {
             action_id: format!("refresh:{}", task.id),
             library_id: None,
@@ -301,8 +388,9 @@ async fn execute_bulk_strm(
             relative_paths: Vec::new(),
             paths: refresh_abs_paths,
         }));
+        tracing::info!(task_id = %task.id, count = count, "已通知宿主刷新受影响的媒体路径");
     }
-    Ok(subs_downloaded)
+    Ok((subs_downloaded, skipped))
 }
 
 async fn crawl_via_dir_cache(
@@ -362,7 +450,7 @@ async fn download_companion_subtitles(
     {
         Ok(list) => list,
         Err(err) => {
-            tracing::warn!(error = %err, "failed to query subtitle entries from catalog_db");
+            tracing::warn!(error = %err, "查询本地目录缓存字幕记录失败");
             return 0;
         }
     };
@@ -382,7 +470,7 @@ async fn download_companion_subtitles(
         match state.driver.download_to_file(&sub.pick_code, &dest).await {
             Ok(_) => downloaded += 1,
             Err(err) => {
-                tracing::warn!(path = %sub.path, error = %err, "subtitle download failed");
+                tracing::warn!(path = %sub.path, error = %err, "字幕下载失败");
             }
         }
     }
@@ -443,12 +531,32 @@ pub(crate) async fn write_strm_if_changed(path: &Path, url: &str) -> Result<bool
     Ok(true)
 }
 
+pub(crate) fn resolve_prune_root(
+    output_dir: &Path,
+    cloud_dir: &str,
+    keep_cloud_prefix: bool,
+) -> PathBuf {
+    if !keep_cloud_prefix {
+        return output_dir.to_path_buf();
+    }
+    let clean = cloud_dir.trim().trim_matches('/');
+    if clean.is_empty() {
+        output_dir.to_path_buf()
+    } else {
+        output_dir.join(clean)
+    }
+}
+
 async fn prune_stale_strm_files(
     output_dir: &Path,
+    prune_root: &Path,
     expected: &HashSet<String>,
     guard_ratio: f64,
 ) -> Result<Vec<PathBuf>, String> {
-    let existing = collect_strm_files(output_dir, output_dir).await?;
+    if !prune_root.exists() {
+        return Ok(Vec::new());
+    }
+    let existing = collect_strm_files(output_dir, prune_root).await?;
     if existing.is_empty() {
         return Ok(Vec::new());
     }
@@ -464,7 +572,7 @@ async fn prune_stale_strm_files(
     let limit = guard_ratio.clamp(0.01, 1.0);
     if existing.len() >= 5 && ratio > limit {
         return Err(format!(
-            "delete guard triggered: {} stale / {} total ({:.1}%) exceeds limit {:.1}%",
+            "触发防误删保护：失效 {} / 共 {} ({:.1}%)，超过阈值 {:.1}%",
             stale.len(),
             existing.len(),
             ratio * 100.0,
@@ -515,5 +623,34 @@ mod tests {
         assert!(should_skip_path("/Movies/temp/clip.mkv", &rules));
         assert!(should_skip_path("/Movies/Trailers/t1.mkv", &rules));
         assert!(!should_skip_path("/Movies/Dune/Dune.mkv", &rules));
+    }
+
+    #[tokio::test]
+    async fn prune_stale_scopes_to_cloud_prefix_and_preserves_siblings() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("strm");
+        let media_dir = out.join("disk/media");
+        let sibling_dir = out.join("test");
+        std::fs::create_dir_all(&media_dir).unwrap();
+        std::fs::create_dir_all(&sibling_dir).unwrap();
+
+        let keep_media = media_dir.join("keep.strm");
+        let stale_media = media_dir.join("old.strm");
+        let sibling_keep = sibling_dir.join("keep.strm");
+        std::fs::write(&keep_media, "http://example/keep\n").unwrap();
+        std::fs::write(&stale_media, "http://example/old\n").unwrap();
+        std::fs::write(&sibling_keep, "http://example/test\n").unwrap();
+
+        let prune_root = resolve_prune_root(&out, "/disk/media", true);
+        let mut expected = HashSet::new();
+        expected.insert("disk/media/keep.strm".to_string());
+
+        let deleted = prune_stale_strm_files(&out, &prune_root, &expected, 1.0)
+            .await
+            .unwrap();
+        assert_eq!(deleted, vec![stale_media.clone()]);
+        assert!(keep_media.exists());
+        assert!(!stale_media.exists());
+        assert!(sibling_keep.exists(), "sibling directory outside cloud_dir must never be pruned");
     }
 }

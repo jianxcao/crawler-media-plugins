@@ -124,7 +124,7 @@ impl DirCacheManager {
             .collect();
 
         if let Err(err) = catalog_db.replace_children(cid, &norm_path, &entries, now) {
-            tracing::warn!(cid = cid, error = %err, "failed to persist directory cache");
+            tracing::warn!(cid = cid, error = %err, "持久化目录缓存失败");
         }
         let ordered = catalog_db.list_children(cid).unwrap_or(entries);
         Ok(CachedDirListing {

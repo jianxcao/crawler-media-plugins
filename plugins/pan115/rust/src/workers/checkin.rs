@@ -20,7 +20,7 @@ pub async fn run_checkin_once(state: &AppState) -> Result<CheckInOutcome, String
             let _ = state
                 .state_db
                 .record_checkin(&day_key, status, &outcome.message, now_ms());
-            tracing::info!(day = %day_key, status = status, message = %outcome.message, "115 check-in completed");
+            tracing::info!(day = %day_key, status = status, message = %outcome.message, "115 每日签到完成");
             Ok(outcome)
         }
         Err(err) => {
@@ -28,7 +28,7 @@ pub async fn run_checkin_once(state: &AppState) -> Result<CheckInOutcome, String
             let _ = state
                 .state_db
                 .record_checkin(&day_key, "failed", &msg, now_ms());
-            tracing::warn!(day = %day_key, error = %msg, "115 check-in failed");
+            tracing::warn!(day = %day_key, error = %msg, "115 每日签到失败");
             Err(msg)
         }
     }

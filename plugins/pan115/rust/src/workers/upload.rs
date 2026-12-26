@@ -33,7 +33,7 @@ pub async fn handle_transfer_completed(
     ev: TransferCompletedEvent,
 ) -> Option<String> {
     if ev.is_strm {
-        tracing::debug!(event_id = %ev.event_id, "ignoring transfer.completed for .strm item");
+        tracing::debug!(event_id = %ev.event_id, "忽略 .strm 文件的整理完成事件");
         return None;
     }
     match state
@@ -42,18 +42,18 @@ pub async fn handle_transfer_completed(
     {
         Ok(true) => {}
         Ok(false) => {
-            tracing::debug!(event_id = %ev.event_id, "duplicate transfer.completed event ignored");
+            tracing::debug!(event_id = %ev.event_id, "忽略重复的整理完成事件");
             return None;
         }
         Err(err) => {
-            tracing::error!(event_id = %ev.event_id, error = %err, "failed to dedup transfer event");
+            tracing::error!(event_id = %ev.event_id, error = %err, "整理完成事件去重写入失败");
             return None;
         }
     }
 
     let cfg = state.config.read().await.clone();
     let Some(rule) = cfg.rule_for_library(&ev.library_id).cloned() else {
-        tracing::debug!(library_id = %ev.library_id, "no enabled upload rule for library");
+        tracing::debug!(library_id = %ev.library_id, "该媒体库未启用自动上传规则");
         return None;
     };
     if ev.total_bytes < rule.min_size_bytes {
@@ -61,7 +61,7 @@ pub async fn handle_transfer_completed(
             event_id = %ev.event_id,
             bytes = ev.total_bytes,
             min = rule.min_size_bytes,
-            "skipping upload below min_size_bytes"
+            "文件体积低于最小阈值，跳过自动上传"
         );
         return None;
     }
@@ -77,7 +77,7 @@ pub async fn handle_transfer_completed(
         tracing::warn!(
             event_id = %ev.event_id,
             library_id = %ev.library_id,
-            "cannot resolve local_path for transfer.completed event"
+            "无法解析整理完成事件的本地文件路径"
         );
         return None;
     };
@@ -175,7 +175,7 @@ async fn execute_upload_job(state: AppState, mut job: UploadJobRecord, local_pat
                 job_id = %job.id,
                 pick_code = %job.pick_code,
                 rapid_hit = job.rapid_hit,
-                "upload job completed and replace_with_strm action enqueued"
+                "上传任务完成，已提交替换为 STRM 动作"
             );
         }
         Err(err) => {
@@ -183,7 +183,7 @@ async fn execute_upload_job(state: AppState, mut job: UploadJobRecord, local_pat
             job.error = Some(err.clone());
             job.updated_at = now_ms();
             persist_and_broadcast(&state, &job);
-            tracing::error!(job_id = %job.id, error = %err, "upload job failed");
+            tracing::error!(job_id = %job.id, error = %err, "上传任务失败");
         }
     }
 }
@@ -311,7 +311,7 @@ fn join_cloud_parent_dir(target_dir: &str, relative_path: &str) -> String {
 
 fn persist_and_broadcast(state: &AppState, job: &UploadJobRecord) {
     if let Err(err) = state.state_db.upsert_upload_job(job) {
-        tracing::error!(job_id = %job.id, error = %err, "failed to persist upload job");
+        tracing::error!(job_id = %job.id, error = %err, "持久化上传任务记录失败");
     }
     let _ = state.upload_tx.send(job.clone());
 }

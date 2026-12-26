@@ -219,7 +219,7 @@ async fn apply_incremental_events(
                         event_id = item.event_id,
                         parent_id = %item.parent_id,
                         file_name = %item.file_name,
-                        "unable to resolve parent folder path for life event"
+                        "无法解析生活事件父目录路径"
                     );
                     continue;
                 };
@@ -298,7 +298,7 @@ async fn apply_incremental_events(
         let rule_id = rule.id.clone();
         tokio::spawn(async move {
             if let Err(err) = run_strm_mapping(state_bg, rule, Some("cache".into())).await {
-                tracing::warn!(rule_id = %rule_id, error = %err, "life-event subtree strm sync failed");
+                tracing::warn!(rule_id = %rule_id, error = %err, "生活事件触发的子目录 STRM 同步失败");
             }
         });
     }
@@ -328,7 +328,7 @@ async fn resolve_folder_path_remotely(
         }
         Ok(_) => None,
         Err(err) => {
-            tracing::warn!(folder_id = %fid, error = %err, "remote folder ancestor lookup failed");
+            tracing::warn!(folder_id = %fid, error = %err, "远端目录祖先链查询失败");
             None
         }
     }
@@ -364,7 +364,7 @@ async fn resolve_parent_path(
         }
         Ok(_) => None,
         Err(err) => {
-            tracing::warn!(parent_id = %pid, error = %err, "remote parent folder lookup failed");
+            tracing::warn!(parent_id = %pid, error = %err, "远端父目录路径查询失败");
             None
         }
     }
@@ -437,7 +437,7 @@ async fn write_local_strm_for_cloud(
     if let Some(parent) = target.parent()
         && let Err(err) = tokio::fs::create_dir_all(parent).await
     {
-        tracing::warn!(path = %parent.display(), error = %err, "failed to create strm parent dir");
+        tracing::warn!(path = %parent.display(), error = %err, "创建 STRM 父目录失败");
         return None;
     }
     let url = build_strm_url(
@@ -450,7 +450,7 @@ async fn write_local_strm_for_cloud(
         Ok(true) => Some(target),
         Ok(false) => None,
         Err(err) => {
-            tracing::warn!(path = %target.display(), error = %err, "incremental strm write failed");
+            tracing::warn!(path = %target.display(), error = %err, "增量写入 STRM 文件失败");
             None
         }
     }
@@ -475,7 +475,7 @@ pub(crate) async fn remove_local_strm_for_cloud(
     match tokio::fs::remove_file(&target).await {
         Ok(()) => Some(target),
         Err(err) => {
-            tracing::warn!(path = %target.display(), error = %err, "incremental strm delete failed");
+            tracing::warn!(path = %target.display(), error = %err, "增量删除 STRM 文件失败");
             None
         }
     }
@@ -494,7 +494,7 @@ pub fn spawn_life_events_poller(state: AppState) {
                 continue;
             }
             if let Err(err) = run_life_events_poll(&state).await {
-                tracing::warn!(error = %err, "periodic life events poll failed");
+                tracing::warn!(error = %err, "定时轮询生活事件失败");
             }
         }
     });

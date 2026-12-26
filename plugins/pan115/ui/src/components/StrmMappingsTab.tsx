@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { PluginHostSDK } from "@crawler-media/plugin-ui-sdk";
 
 import {
@@ -92,6 +92,7 @@ export function StrmMappingsTab({
   const [tasks, setTasks] = useState<StrmTaskRecord[]>([]);
   const [loadingTasks, setLoadingTasks] = useState(false);
   const [runningId, setRunningId] = useState<string | null>(null);
+  const trackedRunningIdsRef = useRef<Set<string>>(new Set());
 
   const [modalOpen, setModalOpen] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -120,6 +121,39 @@ export function StrmMappingsTab({
   useEffect(() => {
     void loadTasks();
   }, [host]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const hasRunningTask = tasks.some((t) => t.status === "running");
+  useEffect(() => {
+    if (!hasRunningTask) return;
+    const timer = window.setInterval(async () => {
+      try {
+        const res = await fetchStrmTasks(host);
+        setTasks(res.items);
+        const stillRunning = new Set(res.items.filter((t) => t.status === "running").map((t) => t.id));
+        let finishedAny = false;
+        for (const id of Array.from(trackedRunningIdsRef.current)) {
+          if (!stillRunning.has(id)) {
+            trackedRunningIdsRef.current.delete(id);
+            finishedAny = true;
+            const done = res.items.find((t) => t.id === id);
+            if (done?.status === "completed") {
+              onMessage(
+                `同步完成：共扫描 ${done.total_files} 个媒体文件，写入 ${done.written_files}，清理 ${done.deleted_files}`,
+              );
+            } else if (done?.status === "failed") {
+              onError(done.error || "STRM 后台同步任务失败");
+            }
+          }
+        }
+        if (finishedAny) {
+          await onChanged();
+        }
+      } catch {
+        // silent poll retry
+      }
+    }, 2500);
+    return () => window.clearInterval(timer);
+  }, [hasRunningTask, host, onChanged, onError, onMessage]);
 
   const openEditor = (rule: StrmMappingRule, idx: number | null) => {
     setEditingIndex(idx);
@@ -209,9 +243,16 @@ export function StrmMappingsTab({
     onMessage(null);
     try {
       const task = await runStrmMapping(host, rule.id, mode);
-      onMessage(
-        `同步完成：共扫描 ${task.total_files} 个媒体文件，写入 ${task.written_files}，清理 ${task.deleted_files}`,
-      );
+      if (task.status === "running") {
+        trackedRunningIdsRef.current.add(task.id);
+        onMessage(
+          `已启动「${rule.name}」后台同步任务，正在实时同步进度（可前往「运行日志」查看详情）`,
+        );
+      } else if (task.status === "completed") {
+        onMessage(
+          `同步完成：共扫描 ${task.total_files} 个媒体文件，写入 ${task.written_files}，清理 ${task.deleted_files}`,
+        );
+      }
       await loadTasks();
     } catch (err) {
       onError((err as Error).message || "执行 STRM 同步失败");

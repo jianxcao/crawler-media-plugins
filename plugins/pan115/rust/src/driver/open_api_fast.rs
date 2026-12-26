@@ -22,6 +22,7 @@ impl OpenApiDriver {
         let mut all = Vec::new();
         let mut offset = 0usize;
         let mut page_limit = OPEN_RECURSIVE_LIMIT;
+        let mut page = 1usize;
         loop {
             self.pace(&url).await;
             let json: serde_json::Value = self
@@ -53,10 +54,28 @@ impl OpenApiDriver {
             if server_limit > 0 {
                 page_limit = server_limit;
             }
+            if page == 1 || page.is_multiple_of(5) {
+                tracing::info!(
+                    cid = cid,
+                    page = page,
+                    fetched = all.len(),
+                    total = count,
+                    "Open API 递归拉取文件进度"
+                );
+            } else {
+                tracing::debug!(
+                    cid = cid,
+                    page = page,
+                    fetched = all.len(),
+                    total = count,
+                    "Open API 分页拉取文件"
+                );
+            }
             if got == 0 || (count > 0 && offset + got >= count) || got < page_limit {
                 break;
             }
             offset += got;
+            page += 1;
         }
         Ok(all)
     }

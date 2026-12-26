@@ -32,7 +32,7 @@ pub fn spawn_strm_scheduler(state: AppState) {
                 let rule_id = rule.id.clone();
                 tokio::spawn(async move {
                     if let Err(err) = run_strm_mapping(state_bg, rule, None).await {
-                        tracing::warn!(rule_id = %rule_id, error = %err, "scheduled strm mapping failed");
+                        tracing::warn!(rule_id = %rule_id, error = %err, "定时 STRM 映射同步失败");
                     }
                 });
             }

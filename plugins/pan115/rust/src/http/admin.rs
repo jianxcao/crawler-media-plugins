@@ -18,7 +18,7 @@ use tokio_stream::wrappers::BroadcastStream;
 use crate::config::{
     CheckInConfig, LibraryUploadRule, LifeEventsConfig, PlayMode, StrmMappingRule,
 };
-use crate::workers::bulk_strm::{BulkStrmRequest, run_bulk_strm, run_strm_mapping};
+use crate::workers::bulk_strm::{BulkStrmRequest, spawn_bulk_strm, spawn_strm_mapping};
 use crate::workers::life_events::remove_local_strm_for_cloud;
 use crate::workers::upload::{ManualUploadRequest, enqueue_manual_upload};
 use crate::workers::{AppState, build_strm_url, now_ms};
@@ -535,11 +535,14 @@ async fn list_strm_tasks(State(state): State<AppState>, Query(q): Query<LimitQue
 async fn generate_strm(
     State(state): State<AppState>,
     Json(req): Json<BulkStrmRequest>,
-) -> ApiResult {
-    let task = run_bulk_strm(state, req)
+) -> Result<(StatusCode, Json<serde_json::Value>), (StatusCode, Json<serde_json::Value>)> {
+    let task = spawn_bulk_strm(state, req)
         .await
         .map_err(|e| err_json(StatusCode::BAD_REQUEST, e))?;
-    Ok(Json(serde_json::to_value(task).unwrap_or_default()))
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(serde_json::to_value(task).unwrap_or_default()),
+    ))
 }
 
 #[derive(Deserialize, Default)]
@@ -552,7 +555,7 @@ async fn run_mapping_route(
     State(state): State<AppState>,
     Path(id): Path<String>,
     body: Option<Json<RunMappingReq>>,
-) -> ApiResult {
+) -> Result<(StatusCode, Json<serde_json::Value>), (StatusCode, Json<serde_json::Value>)> {
     let mode_override = body.and_then(|Json(r)| r.mode);
     let rule = state
         .config
@@ -562,11 +565,14 @@ async fn run_mapping_route(
         .iter()
         .find(|r| r.id == id)
         .cloned()
-        .ok_or_else(|| err_json(StatusCode::NOT_FOUND, format!("mapping rule not found: {id}")))?;
-    let task = run_strm_mapping(state, rule, mode_override)
+        .ok_or_else(|| err_json(StatusCode::NOT_FOUND, format!("未找到映射规则：{id}")))?;
+    let task = spawn_strm_mapping(state, rule, mode_override)
         .await
         .map_err(|e| err_json(StatusCode::BAD_REQUEST, e))?;
-    Ok(Json(serde_json::to_value(task).unwrap_or_default()))
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(serde_json::to_value(task).unwrap_or_default()),
+    ))
 }
 
 #[cfg(test)]

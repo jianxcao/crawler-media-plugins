@@ -517,6 +517,10 @@ export function fetchStrmTasks(host: PluginHostSDK): Promise<{ items: StrmTaskRe
   return req(host, "/admin/strm/tasks");
 }
 
+export function fetchStrmTask(host: PluginHostSDK, id: string): Promise<StrmTaskRecord> {
+  return req(host, `/admin/strm/tasks/${encodeURIComponent(id)}`);
+}
+
 export function generateStrm(
   host: PluginHostSDK,
   body: {
@@ -694,4 +698,15 @@ export function fetchPluginLogs(
 
 export function clearPluginLogs(host: PluginHostSDK): Promise<{ ok: boolean }> {
   return req(host, "/admin/logs/clear", { method: "POST", body: {} });
+}
+
+export function fetchPluginLogLevel(host: PluginHostSDK): Promise<{ level: string }> {
+  return req(host, "/admin/logs/level");
+}
+
+export function setPluginLogLevel(
+  host: PluginHostSDK,
+  level: "debug" | "info" | "warn" | "error",
+): Promise<{ ok: boolean; level: string }> {
+  return req(host, "/admin/logs/level", { method: "PUT", body: { level } });
 }

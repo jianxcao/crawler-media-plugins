@@ -116,6 +116,12 @@ impl CookieDriver {
             for item in items {
                 dirs.insert(item.file_id.clone(), item);
             }
+            tracing::debug!(
+                page = page,
+                dirs = dirs.len(),
+                has_next = has_next,
+                "downfolders 分页拉取目录"
+            );
             if !has_next {
                 break;
             }
@@ -138,6 +144,7 @@ impl CookieDriver {
         let mut all = Vec::new();
         let mut offset = 0usize;
         let mut page_limit = MAX_LIST_LIMIT;
+        let mut page = 1usize;
         loop {
             self.pace(&url).await;
             let json: serde_json::Value = self
@@ -170,10 +177,36 @@ impl CookieDriver {
             if server_limit > 0 {
                 page_limit = server_limit;
             }
+            if page == 1 {
+                tracing::info!(
+                    cid = cid,
+                    total = count,
+                    limit = page_limit,
+                    fetched = all.len(),
+                    "开始拉取 115 子树全量文件（第 1 页）"
+                );
+            } else if page.is_multiple_of(5) {
+                tracing::info!(
+                    cid = cid,
+                    page = page,
+                    fetched = all.len(),
+                    total = count,
+                    "正在分页拉取 115 子树文件"
+                );
+            } else {
+                tracing::debug!(
+                    cid = cid,
+                    page = page,
+                    fetched = all.len(),
+                    total = count,
+                    "分页拉取 115 子树文件"
+                );
+            }
             if got == 0 || (count > 0 && all.len() >= count) || (count == 0 && got < page_limit) {
                 break;
             }
             offset += got;
+            page += 1;
         }
         Ok(all)
     }

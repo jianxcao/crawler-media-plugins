@@ -10,6 +10,69 @@ use tracing::{Event, Subscriber};
 use tracing_subscriber::layer::{Context, Layer};
 
 pub const DEFAULT_LOG_CAPACITY: usize = 1500;
+const ALLOWED_LEVELS: &[&str] = &["debug", "info", "warn", "error"];
+
+type ReloadFn = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
+
+/// Runtime-adjustable tracing log level shared between `main.rs` and admin HTTP handlers.
+#[derive(Clone)]
+pub struct LogLevelControl {
+    current: Arc<Mutex<String>>,
+    reload_fn: Option<ReloadFn>,
+}
+
+impl LogLevelControl {
+    pub fn new_noop(initial: &str) -> Self {
+        Self {
+            current: Arc::new(Mutex::new(normalize_level(initial).unwrap_or("info").to_string())),
+            reload_fn: None,
+        }
+    }
+
+    pub fn with_reload<F>(initial: &str, reload_fn: F) -> Self
+    where
+        F: Fn(&str) -> Result<(), String> + Send + Sync + 'static,
+    {
+        Self {
+            current: Arc::new(Mutex::new(normalize_level(initial).unwrap_or("info").to_string())),
+            reload_fn: Some(Arc::new(reload_fn)),
+        }
+    }
+
+    pub fn current(&self) -> String {
+        self.current
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn set_level(&self, level: &str) -> Result<String, String> {
+        let Some(norm) = normalize_level(level) else {
+            return Err(format!(
+                "不支持的日志级别：{level}（仅支持 debug / info / warn / error）"
+            ));
+        };
+        if let Some(ref f) = self.reload_fn {
+            f(norm)?;
+        }
+        *self.current.lock().unwrap_or_else(|e| e.into_inner()) = norm.to_string();
+        Ok(norm.to_string())
+    }
+}
+
+impl Default for LogLevelControl {
+    fn default() -> Self {
+        Self::new_noop("info")
+    }
+}
+
+fn normalize_level(raw: &str) -> Option<&'static str> {
+    let lower = raw.trim().to_ascii_lowercase();
+    ALLOWED_LEVELS
+        .iter()
+        .copied()
+        .find(|candidate| *candidate == lower.as_str())
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct LogField {
@@ -287,5 +350,21 @@ mod tests {
         let second = &res.items[1];
         assert_eq!(second.level, "WARN");
         assert_eq!(second.message, "retry later");
+    }
+
+    #[test]
+    fn log_level_control_validates_and_invokes_reload_callback() {
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen_cb = seen.clone();
+        let ctrl = LogLevelControl::with_reload("info", move |lvl| {
+            seen_cb.lock().unwrap().push(lvl.to_string());
+            Ok(())
+        });
+        assert_eq!(ctrl.current(), "info");
+        assert_eq!(ctrl.set_level("DEBUG").unwrap(), "debug");
+        assert_eq!(ctrl.current(), "debug");
+        assert!(ctrl.set_level("verbose").is_err());
+        assert_eq!(ctrl.current(), "debug");
+        assert_eq!(*seen.lock().unwrap(), vec!["debug".to_string()]);
     }
 }
