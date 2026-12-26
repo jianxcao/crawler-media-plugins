@@ -682,4 +682,110 @@ impl OpenApiDriver {
             security_token: d.get("SecurityToken").map(json_val_to_string).unwrap_or_default(),
         })
     }
+
+    /// Fetch ancestor chain `(file_id, parent_id, name)` from top-level folder down to `folder_id`.
+    pub async fn get_folder_ancestors(
+        &self,
+        folder_id: &str,
+    ) -> Result<Vec<(String, String, String)>, DriverError> {
+        let fid = folder_id.trim();
+        if fid.is_empty() || fid == "0" {
+            return Ok(Vec::new());
+        }
+        let token = self.ensure_access_token().await?;
+        let url = format!("{}/open/folder/get_info", self.endpoints.proapi_base);
+        self.pace(&url).await;
+        let json: serde_json::Value = self
+            .client
+            .get(&url)
+            .bearer_auth(&token)
+            .query(&[("file_id", fid)])
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        parse_open_folder_ancestors(&json)
+    }
+}
+
+/// Parse `/open/folder/get_info` response into ordered `(file_id, parent_id, name)` entries.
+pub fn parse_open_folder_ancestors(
+    json: &serde_json::Value,
+) -> Result<Vec<(String, String, String)>, DriverError> {
+    if !json.get("state").is_some_and(json_state_ok) {
+        return Err(DriverError::Api {
+            code: json.get("code").map(json_val_to_i64).unwrap_or(-1),
+            message: json
+                .get("message")
+                .and_then(|v| v.as_str())
+                .unwrap_or("folder/get_info failed")
+                .to_string(),
+        });
+    }
+    let data = &json["data"];
+    let mut chain = Vec::new();
+    let mut prev_id = "0".to_string();
+    if let Some(paths) = data.get("paths").and_then(|v| v.as_array()) {
+        for item in paths {
+            let id = item.get("file_id").map(json_val_to_string).unwrap_or_default();
+            let name = item
+                .get("file_name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if id.is_empty() || id == "0" || name.is_empty() {
+                continue;
+            }
+            chain.push((id.clone(), prev_id, name));
+            prev_id = id;
+        }
+    }
+    let self_id = data.get("file_id").map(json_val_to_string).unwrap_or_default();
+    let self_name = data
+        .get("file_name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if !self_id.is_empty()
+        && self_id != "0"
+        && !self_name.is_empty()
+        && chain.last().map(|e| e.0.as_str()) != Some(self_id.as_str())
+    {
+        chain.push((self_id, prev_id, self_name));
+    }
+    Ok(chain)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_open_folder_get_info_ancestor_chain() {
+        let json = serde_json::json!({
+            "state": true,
+            "data": {
+                "file_id": "season",
+                "file_name": "Season 1",
+                "file_category": "0",
+                "paths": [
+                    { "file_id": "0", "file_name": "root" },
+                    { "file_id": "disk", "file_name": "disk" },
+                    { "file_id": "media", "file_name": "media" }
+                ]
+            }
+        });
+        let chain = parse_open_folder_ancestors(&json).unwrap();
+        assert_eq!(
+            chain,
+            vec![
+                ("disk".into(), "0".into(), "disk".into()),
+                ("media".into(), "disk".into(), "media".into()),
+                ("season".into(), "media".into(), "Season 1".into()),
+            ]
+        );
+    }
 }

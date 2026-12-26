@@ -21,6 +21,7 @@ use super::{
     UploadOutcome,
 };
 use crate::config::Pan115Config;
+use crate::store::CloudEntry;
 
 #[derive(Clone, Debug, Serialize)]
 pub struct CapabilitySummary {
@@ -423,5 +424,54 @@ impl UnifiedDriver {
                 "离线下载仅支持 Cookie 通道，请先配置 Cookie",
             )),
         }
+    }
+
+    /// Resolve a folder's full ancestor chain into `CloudEntry` directories (Open API first, Cookie fallback).
+    pub async fn resolve_folder_ancestors(
+        &self,
+        folder_id: &str,
+    ) -> Result<Vec<CloudEntry>, DriverError> {
+        let fid = folder_id.trim();
+        if fid.is_empty() || fid == "0" {
+            return Ok(Vec::new());
+        }
+        let open = self.open_api.read().await.clone();
+        let raw_chain = if let Some(drv) = open {
+            match drv.get_folder_ancestors(fid).await {
+                Ok(chain) if !chain.is_empty() => chain,
+                Ok(_) | Err(_) => {
+                    let c = self.cookie.read().await.clone();
+                    match c {
+                        Some(cdrv) => cdrv.get_folder_ancestors(fid).await?,
+                        None => return Ok(Vec::new()),
+                    }
+                }
+            }
+        } else {
+            let c = self.cookie.read().await.clone();
+            match c {
+                Some(cdrv) => cdrv.get_folder_ancestors(fid).await?,
+                None => return Err(DriverError::NotConfigured("no 115 credentials")),
+            }
+        };
+        let now_secs = chrono::Utc::now().timestamp();
+        let mut cur_path = String::new();
+        let mut entries = Vec::with_capacity(raw_chain.len());
+        for (id, parent_id, name) in raw_chain {
+            cur_path.push('/');
+            cur_path.push_str(name.trim_matches('/'));
+            entries.push(CloudEntry {
+                file_id: id,
+                parent_id,
+                name,
+                path: cur_path.clone(),
+                is_dir: true,
+                size: 0,
+                sha1: String::new(),
+                pick_code: String::new(),
+                updated_at: now_secs,
+            });
+        }
+        Ok(entries)
     }
 }

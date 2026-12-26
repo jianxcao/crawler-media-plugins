@@ -181,7 +181,7 @@ async fn execute_bulk_strm(
     };
 
     let mut expected_rel_paths = HashSet::new();
-    let mut refresh_paths = Vec::new();
+    let mut refresh_abs_paths = Vec::new();
     let mut written = 0u64;
     let mut total = 0u64;
 
@@ -218,7 +218,7 @@ async fn execute_bulk_strm(
             &entry.pick_code,
         );
         if write_strm_if_changed(&target_path, &url).await? {
-            refresh_paths.push(strm_rel);
+            refresh_abs_paths.push(target_path.to_string_lossy().to_string());
             written += 1;
         }
     }
@@ -227,10 +227,13 @@ async fn execute_bulk_strm(
     task.written_files = written;
 
     if req.prune_stale {
-        let deleted =
+        let deleted_paths =
             prune_stale_strm_files(output_dir, &expected_rel_paths, cfg.strm.delete_guard_ratio)
                 .await?;
-        task.deleted_files = deleted;
+        task.deleted_files = deleted_paths.len() as u64;
+        for p in deleted_paths {
+            refresh_abs_paths.push(p.to_string_lossy().to_string());
+        }
     }
 
     let mut subs_downloaded = 0u64;
@@ -247,14 +250,13 @@ async fn execute_bulk_strm(
         .await;
     }
 
-    if let Some(lib_id) = req.library_id.as_deref().filter(|s| !s.trim().is_empty())
-        && !refresh_paths.is_empty()
-    {
+    if !refresh_abs_paths.is_empty() {
         state.enqueue_action(PluginAction::LibraryRefresh(LibraryRefreshAction {
             action_id: format!("refresh:{}", task.id),
-            library_id: lib_id.to_string(),
-            root_id: req.root_id.clone().filter(|s| !s.trim().is_empty()),
-            relative_paths: refresh_paths,
+            library_id: None,
+            root_id: None,
+            relative_paths: Vec::new(),
+            paths: refresh_abs_paths,
         }));
     }
     Ok(subs_downloaded)
@@ -363,7 +365,7 @@ pub fn should_skip_path(path: &str, jump_dirs: &[String]) -> bool {
     false
 }
 
-fn has_allowed_ext(name: &str, exts: &HashSet<String>) -> bool {
+pub(crate) fn has_allowed_ext(name: &str, exts: &HashSet<String>) -> bool {
     Path::new(name)
         .extension()
         .and_then(|e| e.to_str())
@@ -371,7 +373,7 @@ fn has_allowed_ext(name: &str, exts: &HashSet<String>) -> bool {
         .unwrap_or(false)
 }
 
-fn replace_ext_with_strm(rel: &str) -> String {
+pub(crate) fn replace_ext_with_strm(rel: &str) -> String {
     let p = Path::new(rel);
     let mut out = p.with_extension("strm").to_string_lossy().replace('\\', "/");
     if out.is_empty() {
@@ -380,7 +382,7 @@ fn replace_ext_with_strm(rel: &str) -> String {
     out
 }
 
-async fn write_strm_if_changed(path: &Path, url: &str) -> Result<bool, String> {
+pub(crate) async fn write_strm_if_changed(path: &Path, url: &str) -> Result<bool, String> {
     let content = format!("{url}\n");
     if let Ok(existing) = tokio::fs::read_to_string(path).await
         && existing == content
@@ -402,10 +404,10 @@ async fn prune_stale_strm_files(
     output_dir: &Path,
     expected: &HashSet<String>,
     guard_ratio: f64,
-) -> Result<u64, String> {
+) -> Result<Vec<PathBuf>, String> {
     let existing = collect_strm_files(output_dir, output_dir).await?;
     if existing.is_empty() {
-        return Ok(0);
+        return Ok(Vec::new());
     }
     let stale: Vec<PathBuf> = existing
         .iter()
@@ -413,7 +415,7 @@ async fn prune_stale_strm_files(
         .map(|(_, full)| full.clone())
         .collect();
     if stale.is_empty() {
-        return Ok(0);
+        return Ok(Vec::new());
     }
     let ratio = stale.len() as f64 / existing.len() as f64;
     let limit = guard_ratio.clamp(0.01, 1.0);
@@ -426,10 +428,10 @@ async fn prune_stale_strm_files(
             limit * 100.0
         ));
     }
-    let mut deleted = 0u64;
+    let mut deleted = Vec::new();
     for path in stale {
         if tokio::fs::remove_file(&path).await.is_ok() {
-            deleted += 1;
+            deleted.push(path);
         }
     }
     Ok(deleted)

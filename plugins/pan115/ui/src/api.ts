@@ -544,8 +544,12 @@ export function fetchLifeEventsList(host: PluginHostSDK): Promise<{ items: LifeE
   return req(host, "/admin/life-events/list");
 }
 
-export function enableLifeEvents(host: PluginHostSDK): Promise<{ ok: boolean }> {
+export function enableLifeEvents(host: PluginHostSDK): Promise<{ ok: boolean; enabled?: boolean }> {
   return req(host, "/admin/life-events/enable", { method: "POST", body: {} });
+}
+
+export function disableLifeEvents(host: PluginHostSDK): Promise<{ ok: boolean; enabled?: boolean }> {
+  return req(host, "/admin/life-events/disable", { method: "POST", body: {} });
 }
 
 export function pollLifeEvents(
@@ -608,6 +612,8 @@ export function lifeEventLabel(type: number): string {
       return "移动文件";
     case 14:
       return "接收文件";
+    case 17:
+      return "新建目录";
     case 18:
       return "复制目录";
     case 20:

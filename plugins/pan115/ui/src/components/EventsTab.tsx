@@ -5,6 +5,7 @@ import {
   type CheckInRecord,
   type LifeEventItem,
   type OverviewResponse,
+  disableLifeEvents,
   enableLifeEvents,
   fetchCheckinStatus,
   fetchLifeEventsList,
@@ -30,6 +31,8 @@ export function EventsTab({ host, overview, onChanged, onError, onMessage }: Eve
   const [events, setEvents] = useState<LifeEventItem[]>([]);
   const [cursor, setCursor] = useState(0);
   const [lastPollAt, setLastPollAt] = useState(0);
+  const [lifeEnabled, setLifeEnabled] = useState(false);
+  const [pollIntervalSecs, setPollIntervalSecs] = useState(60);
   const [busy, setBusy] = useState<string | null>(null);
 
   const loadAll = useCallback(async () => {
@@ -43,6 +46,8 @@ export function EventsTab({ host, overview, onChanged, onError, onMessage }: Eve
       setCheckinHistory(ci.history);
       setCursor(ls.last_event_id);
       setLastPollAt(ls.last_poll_at);
+      setLifeEnabled(Boolean(ls.config?.enabled));
+      setPollIntervalSecs(ls.config?.poll_interval_secs || 60);
       setEvents(el.items);
     } catch {
       // handled by parent overview error
@@ -68,16 +73,23 @@ export function EventsTab({ host, overview, onChanged, onError, onMessage }: Eve
     }
   };
 
-  const handleEnableEvents = async () => {
-    setBusy("enable");
+  const handleToggleEvents = async () => {
+    setBusy("toggle");
     onError(null);
     onMessage(null);
     try {
-      await enableLifeEvents(host);
-      onMessage("已开启 115 生活事件记录");
-      await loadAll();
+      if (lifeEnabled) {
+        await disableLifeEvents(host);
+        setLifeEnabled(false);
+        onMessage("已暂停生活事件自动同步");
+      } else {
+        await enableLifeEvents(host);
+        setLifeEnabled(true);
+        onMessage("已开启 115 生活事件自动同步");
+      }
+      await Promise.all([loadAll(), onChanged()]);
     } catch (err) {
-      onError((err as Error).message || "开启生活事件失败");
+      onError((err as Error).message || "切换生活事件同步状态失败");
     } finally {
       setBusy(null);
     }
@@ -118,6 +130,7 @@ export function EventsTab({ host, overview, onChanged, onError, onMessage }: Eve
               </h3>
               <p className="cm-p115-panel__desc">
                 {overview?.capabilities.checkin_note || "使用移动端 / Android / TV Cookie 执行每日签到。"}
+                {" · 历史记录自动保留近 1 年"}
               </p>
             </div>
             <button
@@ -184,23 +197,30 @@ export function EventsTab({ host, overview, onChanged, onError, onMessage }: Eve
               <h3 className="cm-p115-panel__title">
                 <ActivityIcon />
                 生活事件增量同步
+                <span className="cm-p115-pill" data-tone={lifeEnabled ? "ok" : "warn"}>
+                  {lifeEnabled ? `同步中 · 每 ${pollIntervalSecs}s` : "未开启"}
+                </span>
               </h3>
               <p className="cm-p115-panel__desc">
-                游标 #{cursor} · 上次轮询：{formatTs(lastPollAt)}
+                游标 #{cursor} · 上次轮询：{formatTs(lastPollAt)} · 历史记录自动保留近 1 年
               </p>
             </div>
             <div className="cm-p115-row">
               <button
                 type="button"
-                className="cm-p115-btn cm-p115-btn--sm"
+                className={lifeEnabled ? "cm-p115-btn cm-p115-btn--sm" : "cm-p115-btn cm-p115-btn--sm cm-p115-btn--primary"}
                 disabled={busy !== null || !overview?.capabilities.can_life_events}
-                onClick={() => void handleEnableEvents()}
+                onClick={() => void handleToggleEvents()}
               >
-                开启记录
+                {busy === "toggle"
+                  ? "切换中..."
+                  : lifeEnabled
+                    ? "暂停自动同步"
+                    : "开启自动同步"}
               </button>
               <button
                 type="button"
-                className="cm-p115-btn cm-p115-btn--sm cm-p115-btn--primary"
+                className="cm-p115-btn cm-p115-btn--sm"
                 disabled={busy !== null || !overview?.capabilities.can_life_events}
                 onClick={() => void handlePollEvents()}
               >

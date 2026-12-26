@@ -8,6 +8,7 @@ use crate::driver::{
 pub const LIFE_EVENT_UPLOAD_FILE: i32 = 2;
 pub const LIFE_EVENT_MOVE_FILE: i32 = 6;
 pub const LIFE_EVENT_RECEIVE_FILES: i32 = 14;
+pub const LIFE_EVENT_NEW_FOLDER: i32 = 17;
 pub const LIFE_EVENT_COPY_FOLDER: i32 = 18;
 pub const LIFE_EVENT_FOLDER_RENAME: i32 = 20;
 pub const LIFE_EVENT_DELETE_FILE: i32 = 22;

@@ -9,6 +9,16 @@ use serde::{Deserialize, Serialize};
 
 use super::StoreError;
 
+/// Retention period for check-in history and life events (365 days).
+pub const HISTORY_RETENTION_MS: i64 = 365 * 24 * 60 * 60 * 1000;
+
+fn current_epoch_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct UploadJobRecord {
     pub id: String,
@@ -164,9 +174,11 @@ impl StateDb {
                  updated_at INTEGER NOT NULL
              );",
         )?;
-        Ok(Self {
+        let db = Self {
             conn: Arc::new(Mutex::new(conn)),
-        })
+        };
+        let _ = db.prune_expired_history(current_epoch_ms());
+        Ok(db)
     }
 
     pub fn mark_event_if_new(&self, event_id: &str, event_kind: &str, now_ms: i64) -> Result<bool, StoreError> {
@@ -296,11 +308,30 @@ impl StateDb {
         Ok(out)
     }
 
+    pub fn prune_expired_history(&self, now_ms: i64) -> Result<(usize, usize), StoreError> {
+        let cutoff = now_ms.saturating_sub(HISTORY_RETENTION_MS);
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let checkin_deleted = conn.execute(
+            "DELETE FROM checkin_history WHERE created_at < ?1",
+            params![cutoff],
+        )?;
+        let events_deleted = conn.execute(
+            "DELETE FROM life_events WHERE synced_at < ?1",
+            params![cutoff],
+        )?;
+        Ok((checkin_deleted, events_deleted))
+    }
+
     pub fn record_checkin(&self, day_key: &str, status: &str, message: &str, now_ms: i64) -> Result<(), StoreError> {
+        let cutoff = now_ms.saturating_sub(HISTORY_RETENTION_MS);
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         conn.execute(
             "INSERT INTO checkin_history (day_key, status, message, created_at) VALUES (?1, ?2, ?3, ?4)",
             params![day_key, status, message, now_ms],
+        )?;
+        conn.execute(
+            "DELETE FROM checkin_history WHERE created_at < ?1",
+            params![cutoff],
         )?;
         Ok(())
     }
@@ -370,6 +401,10 @@ impl StateDb {
                     item.synced_at,
                 ])?;
             }
+        }
+        if let Some(max_synced) = items.iter().map(|i| i.synced_at).max() {
+            let cutoff = max_synced.saturating_sub(HISTORY_RETENTION_MS);
+            tx.execute("DELETE FROM life_events WHERE synced_at < ?1", params![cutoff])?;
         }
         tx.commit()?;
         Ok(inserted)
@@ -501,19 +536,72 @@ mod tests {
 
         let act = PluginAction::LibraryRefresh(LibraryRefreshAction {
             action_id: "act-1".into(),
-            library_id: "lib-1".into(),
+            library_id: Some("lib-1".into()),
             root_id: None,
             relative_paths: vec!["Movies/Demo.strm".into()],
+            paths: Vec::new(),
         });
         db.record_action(&act, 200).unwrap();
         assert_eq!(db.list_unacked_actions().unwrap().len(), 1);
         db.ack_action("act-1", "applied", None, 201).unwrap();
         assert!(db.list_unacked_actions().unwrap().is_empty());
 
-        db.record_checkin("2026-12-25", "signed", "签到成功", 300).unwrap();
+        let now = current_epoch_ms();
+        db.record_checkin("2026-12-25", "signed", "签到成功", now).unwrap();
         assert_eq!(db.list_checkin_history(10).unwrap().len(), 1);
 
         db.save_life_event_cursor(99, 400).unwrap();
         assert_eq!(db.life_event_cursor().unwrap(), (99, 400));
+    }
+
+    #[test]
+    fn state_db_prunes_checkin_and_life_events_older_than_one_year() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = StateDb::open(dir.path()).unwrap();
+        let now = 1_800_000_000_000i64;
+        let old = now - HISTORY_RETENTION_MS - 1_000;
+        let recent = now;
+
+        db.record_checkin("2025-01-01", "signed", "old", old).unwrap();
+        db.record_checkin("2026-12-25", "signed", "recent", recent).unwrap();
+        let ci = db.list_checkin_history(10).unwrap();
+        assert_eq!(ci.len(), 1);
+        assert_eq!(ci[0].day_key, "2026-12-25");
+
+        db.insert_life_events(&[
+            LifeEventItem {
+                event_id: 1,
+                event_type: 2,
+                file_id: "f1".into(),
+                parent_id: "0".into(),
+                file_name: "old.mkv".into(),
+                pick_code: "p1".into(),
+                update_time: old / 1000,
+                raw_date: String::new(),
+                synced_at: old,
+            },
+            LifeEventItem {
+                event_id: 2,
+                event_type: 2,
+                file_id: "f2".into(),
+                parent_id: "0".into(),
+                file_name: "recent.mkv".into(),
+                pick_code: "p2".into(),
+                update_time: recent / 1000,
+                raw_date: String::new(),
+                synced_at: recent,
+            },
+        ])
+        .unwrap();
+        let evs = db.list_life_events(10).unwrap();
+        assert_eq!(evs.len(), 1);
+        assert_eq!(evs[0].event_id, 2);
+
+        let (ci_del, ev_del) = db
+            .prune_expired_history(now + HISTORY_RETENTION_MS + 1_000)
+            .unwrap();
+        assert_eq!((ci_del, ev_del), (1, 1));
+        assert!(db.list_checkin_history(10).unwrap().is_empty());
+        assert!(db.list_life_events(10).unwrap().is_empty());
     }
 }

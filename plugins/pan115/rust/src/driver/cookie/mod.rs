@@ -494,4 +494,95 @@ impl CookieDriver {
             ua_used: client_ua.to_string(),
         })
     }
+
+    /// Fetch ancestor chain `(file_id, parent_id, name)` from top-level folder down to `folder_id`.
+    pub async fn get_folder_ancestors(
+        &self,
+        folder_id: &str,
+    ) -> Result<Vec<(String, String, String)>, DriverError> {
+        let cid = folder_id.trim();
+        if cid.is_empty() || cid == "0" {
+            return Ok(Vec::new());
+        }
+        let url = format!("{}/files", self.endpoints.webapi_base);
+        self.pace(&url).await;
+        let json: serde_json::Value = self
+            .client
+            .get(&url)
+            .header("Cookie", &self.cookie)
+            .header("User-Agent", appver::browser_user_agent())
+            .query(&[
+                ("aid", "1"),
+                ("cid", cid),
+                ("limit", "1"),
+                ("show_dir", "1"),
+                ("format", "json"),
+            ])
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        parse_cookie_folder_ancestors(&json)
+    }
+}
+
+/// Parse webapi `/files` `path` breadcrumb array into `(file_id, parent_id, name)` entries.
+pub fn parse_cookie_folder_ancestors(
+    json: &serde_json::Value,
+) -> Result<Vec<(String, String, String)>, DriverError> {
+    if !json.get("state").is_some_and(json_state_ok) {
+        return Err(DriverError::Api {
+            code: json.get("errno").map(json_val_to_i64).unwrap_or(-1),
+            message: json
+                .get("error")
+                .and_then(|v| v.as_str())
+                .unwrap_or("cookie folder path lookup failed")
+                .to_string(),
+        });
+    }
+    let mut chain = Vec::new();
+    let mut prev_id = "0".to_string();
+    if let Some(paths) = json.get("path").and_then(|v| v.as_array()) {
+        for item in paths {
+            let id = item.get("cid").map(json_val_to_string).unwrap_or_default();
+            let name = item
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if id.is_empty() || id == "0" || name.is_empty() {
+                continue;
+            }
+            chain.push((id.clone(), prev_id, name));
+            prev_id = id;
+        }
+    }
+    Ok(chain)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_cookie_files_path_breadcrumbs() {
+        let json = serde_json::json!({
+            "state": true,
+            "path": [
+                { "cid": "0", "name": "根目录" },
+                { "cid": 111, "name": "disk" },
+                { "cid": "222", "name": "media" }
+            ]
+        });
+        let chain = parse_cookie_folder_ancestors(&json).unwrap();
+        assert_eq!(
+            chain,
+            vec![
+                ("111".into(), "0".into(), "disk".into()),
+                ("222".into(), "111".into(), "media".into()),
+            ]
+        );
+    }
 }

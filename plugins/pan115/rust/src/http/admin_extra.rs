@@ -21,6 +21,7 @@ pub fn router(state: AppState) -> Router {
         .route("/admin/checkin/history", get(checkin_history))
         .route("/admin/life-events/status", get(life_events_status))
         .route("/admin/life-events/enable", post(life_events_enable))
+        .route("/admin/life-events/disable", post(life_events_disable))
         .route("/admin/life-events/poll", post(life_events_poll))
         .route("/admin/life-events/list", get(life_events_list))
         .with_state(state)
@@ -131,7 +132,17 @@ async fn life_events_enable(State(state): State<AppState>) -> ApiResult {
         .save_and_reload_config(next)
         .await
         .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    Ok(Json(serde_json::json!({ "ok": true })))
+    Ok(Json(serde_json::json!({ "ok": true, "enabled": true })))
+}
+
+async fn life_events_disable(State(state): State<AppState>) -> ApiResult {
+    let mut next = state.config.read().await.clone();
+    next.life_events.enabled = false;
+    state
+        .save_and_reload_config(next)
+        .await
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(serde_json::json!({ "ok": true, "enabled": false })))
 }
 
 async fn life_events_poll(State(state): State<AppState>) -> ApiResult {

@@ -556,9 +556,13 @@ export function StrmMappingsTab({
               />
               {overview && overview.writable_dirs.length > 0 ? (
                 <span className="cm-p115-field__hint">
-                  可写目录：{overview.writable_dirs.join("、")}
+                  可写目录：{overview.writable_dirs.join("、")}（生成到宿主媒体库目录下的 .strm 会自动触发精准入库，无需绑定库 ID）
                 </span>
-              ) : null}
+              ) : (
+                <span className="cm-p115-field__hint">
+                  生成到宿主媒体库目录下的 .strm 会自动触发精准入库，无需绑定库 ID。
+                </span>
+              )}
             </label>
           )}
         </div>

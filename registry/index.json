@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-26T02:19:52.758Z",
+  "generated_at": "2026-12-26T04:15:52.985Z",
   "repository": {
     "id": "official",
     "name": "crawler-media Official Plugins"
@@ -60,14 +60,14 @@
     {
       "id": "cm.pan115",
       "name": "115 网盘 STRM",
-      "version": "1.0.0",
+      "version": "1.0.2",
       "description": "基于托管独立进程的 115 网盘统一驱动插件：支持 Cookie + Open API 混合上传/302 直链/流式代理、原地转 STRM、目录浏览、批量生成 STRM、每日积分签到与生活事件同步。",
       "authors": [
         "crawler-media"
       ],
       "license": "MIT",
-      "package_url": "https://raw.githubusercontent.com/jianxcao/crawler-media-plugins/main/dist/cm.pan115-1.0.0.cmplugin",
-      "sha256": "cec60f203b8573ba2edb3d09515b65b8514edc52186443b722ff11e1add64ffc",
+      "package_url": "https://raw.githubusercontent.com/jianxcao/crawler-media-plugins/main/dist/cm.pan115-1.0.2.cmplugin",
+      "sha256": "060724f41d1439a7fae18c264baa9c8058cec9d5f63fbefe938c0153ea37913d",
       "capabilities": [
         "library:read",
         "events:transfer.completed",
@@ -82,8 +82,8 @@
       "runtime": "process",
       "platforms": {
         "darwin-arm64": {
-          "package_url": "https://raw.githubusercontent.com/jianxcao/crawler-media-plugins/main/dist/cm.pan115-1.0.0.cmplugin",
-          "sha256": "cec60f203b8573ba2edb3d09515b65b8514edc52186443b722ff11e1add64ffc"
+          "package_url": "https://raw.githubusercontent.com/jianxcao/crawler-media-plugins/main/dist/cm.pan115-1.0.2.cmplugin",
+          "sha256": "060724f41d1439a7fae18c264baa9c8058cec9d5f63fbefe938c0153ea37913d"
         }
       }
     },
