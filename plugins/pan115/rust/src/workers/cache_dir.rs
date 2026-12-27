@@ -9,7 +9,7 @@ use tokio::sync::Notify;
 
 use super::now_ms;
 use crate::driver::{DriverError, UnifiedDriver};
-use crate::store::{CatalogDb, CloudEntry};
+use crate::store::{CatalogDb, CloudEntry, StoreError};
 
 const EMPTY_DIR_TTL_SECS: u64 = 15;
 const WRITE_COOLDOWN: Duration = Duration::from_secs(2);
@@ -74,7 +74,7 @@ impl DirCacheManager {
             let existing = {
                 let mut map = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(n) = map.get(&sf_key) {
-                    Err(n.clone())
+                    Err(n.clone().notified_owned())
                 } else {
                     let n = Arc::new(Notify::new());
                     map.insert(sf_key.clone(), n.clone());
@@ -83,8 +83,7 @@ impl DirCacheManager {
             };
             match existing {
                 Ok(leader_notify) => break leader_notify,
-                Err(wait_notify) => {
-                    let notified = wait_notify.notified();
+                Err(notified) => {
                     notified.await;
                     if !force
                         && !self.is_in_cooldown(cid)
@@ -103,6 +102,7 @@ impl DirCacheManager {
             notify,
         };
 
+        let listing = catalog_db.start_listing(cid);
         let objs = driver.list(cid).await?;
         let now = now_ms();
         let entries: Vec<CloudEntry> = objs
@@ -123,10 +123,16 @@ impl DirCacheManager {
             })
             .collect();
 
-        if let Err(err) = catalog_db.replace_children(cid, &norm_path, &entries, now) {
-            tracing::warn!(cid = cid, error = %err, "持久化目录缓存失败");
-        }
-        let ordered = catalog_db.list_children(cid).unwrap_or(entries);
+        catalog_db
+            .replace_listing(listing, &norm_path, &entries, now)
+            .map_err(|error| {
+                tracing::warn!(%cid, %error, "目录快照未提交，等待重新刷新");
+                DriverError::Io(std::io::Error::other("目录缓存未更新，请重新刷新"))
+            })?;
+        let ordered = catalog_db.list_children(cid).unwrap_or_else(|error| {
+            tracing::warn!(%cid, %error, "读取新目录缓存失败，使用已提交的远端列表");
+            entries
+        });
         Ok(CachedDirListing {
             items: ordered,
             source: "remote",
@@ -135,21 +141,32 @@ impl DirCacheManager {
         })
     }
 
-    pub fn mark_dir_dirty(&self, catalog_db: &CatalogDb, cid: &str) {
+    pub fn mark_dir_dirty(&self, catalog_db: &CatalogDb, cid: &str) -> Result<(), StoreError> {
         let cid = normalize_cid(cid);
-        let _ = catalog_db.invalidate_dir(cid);
-        let mut map = self.cooldown_until.lock().unwrap_or_else(|e| e.into_inner());
+        catalog_db.invalidate_dir(cid)?;
+        let mut map = self
+            .cooldown_until
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         map.insert(cid.to_string(), Instant::now() + WRITE_COOLDOWN);
+        Ok(())
     }
 
-    pub fn invalidate_all(&self, catalog_db: &CatalogDb) {
-        let _ = catalog_db.invalidate_all_dirs();
-        let mut map = self.cooldown_until.lock().unwrap_or_else(|e| e.into_inner());
+    pub fn invalidate_all(&self, catalog_db: &CatalogDb) -> Result<(), StoreError> {
+        catalog_db.invalidate_all_dirs()?;
+        let mut map = self
+            .cooldown_until
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         map.clear();
+        Ok(())
     }
 
     fn is_in_cooldown(&self, cid: &str) -> bool {
-        let mut map = self.cooldown_until.lock().unwrap_or_else(|e| e.into_inner());
+        let mut map = self
+            .cooldown_until
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if let Some(until) = map.get(cid).copied() {
             if Instant::now() < until {
                 return true;
@@ -160,8 +177,15 @@ impl DirCacheManager {
     }
 }
 
-fn read_fresh_from_db(catalog_db: &CatalogDb, cid: &str, ttl_secs: u64) -> Option<CachedDirListing> {
-    let state = catalog_db.get_dir_sync_state(cid).ok()??;
+fn read_fresh_from_db(
+    catalog_db: &CatalogDb,
+    cid: &str,
+    ttl_secs: u64,
+) -> Option<CachedDirListing> {
+    let state = catalog_db.get_dir_sync_state(cid).unwrap_or_else(|error| {
+        tracing::warn!(%cid, %error, "读取缓存时间失败，重新拉取目录");
+        None
+    })?;
     let effective_ttl = if state.item_count == 0 {
         EMPTY_DIR_TTL_SECS
     } else {
@@ -171,7 +195,12 @@ fn read_fresh_from_db(catalog_db: &CatalogDb, cid: &str, ttl_secs: u64) -> Optio
     if age_ms >= (effective_ttl as i64) * 1000 {
         return None;
     }
-    let items = catalog_db.list_children(cid).ok()?;
+    let items = catalog_db
+        .list_children(cid)
+        .map_err(|error| {
+            tracing::warn!(%cid, %error, "读取缓存列表失败，重新拉取目录");
+        })
+        .ok()?;
     Some(CachedDirListing {
         items,
         source: "cache",
@@ -220,29 +249,31 @@ mod tests {
     ) -> std::net::SocketAddr {
         let app = Router::new().route(
             "/files",
-            get(move |axum::extract::Query(q): axum::extract::Query<HashMap<String, String>>| {
-                let calls = calls.clone();
-                let phase = phase.clone();
-                async move {
-                    calls.fetch_add(1, Ordering::SeqCst);
-                    let cid = q.get("cid").map(String::as_str).unwrap_or("0");
-                    if cid == "99" {
-                        return Json(json!({ "state": true, "data": [] }));
+            get(
+                move |axum::extract::Query(q): axum::extract::Query<HashMap<String, String>>| {
+                    let calls = calls.clone();
+                    let phase = phase.clone();
+                    async move {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        let cid = q.get("cid").map(String::as_str).unwrap_or("0");
+                        if cid == "99" {
+                            return Json(json!({ "state": true, "data": [] }));
+                        }
+                        tokio::time::sleep(Duration::from_millis(40)).await;
+                        let data = if phase.load(Ordering::SeqCst) == 0 {
+                            json!([
+                                { "fid": "f1", "n": "One.mkv", "s": 100, "pc": "pc1", "te": 10 },
+                                { "fid": "f2", "n": "Two.mkv", "s": 200, "pc": "pc2", "te": 20 }
+                            ])
+                        } else {
+                            json!([
+                                { "fid": "f1", "n": "One.mkv", "s": 100, "pc": "pc1", "te": 10 }
+                            ])
+                        };
+                        Json(json!({ "state": true, "data": data }))
                     }
-                    tokio::time::sleep(Duration::from_millis(40)).await;
-                    let data = if phase.load(Ordering::SeqCst) == 0 {
-                        json!([
-                            { "fid": "f1", "n": "One.mkv", "s": 100, "pc": "pc1", "te": 10 },
-                            { "fid": "f2", "n": "Two.mkv", "s": 200, "pc": "pc2", "te": 20 }
-                        ])
-                    } else {
-                        json!([
-                            { "fid": "f1", "n": "One.mkv", "s": 100, "pc": "pc1", "te": 10 }
-                        ])
-                    };
-                    Json(json!({ "state": true, "data": data }))
-                }
-            }),
+                },
+            ),
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -285,21 +316,33 @@ mod tests {
         assert_eq!(r2.items.len(), 2);
 
         // 2. Subsequent call hits DB cache (0 additional remote calls).
-        let r3 = cache.list_dir(&driver, &db, "0", "/", false, 300).await.unwrap();
+        let r3 = cache
+            .list_dir(&driver, &db, "0", "/", false, 300)
+            .await
+            .unwrap();
         assert_eq!(r3.source, "cache");
         assert_eq!(calls.load(Ordering::SeqCst), 1);
 
         // 3. Empty directory is cached too.
-        let e1 = cache.list_dir(&driver, &db, "99", "/Empty", false, 300).await.unwrap();
+        let e1 = cache
+            .list_dir(&driver, &db, "99", "/Empty", false, 300)
+            .await
+            .unwrap();
         assert_eq!(e1.source, "remote");
         assert!(e1.items.is_empty());
-        let e2 = cache.list_dir(&driver, &db, "99", "/Empty", false, 300).await.unwrap();
+        let e2 = cache
+            .list_dir(&driver, &db, "99", "/Empty", false, 300)
+            .await
+            .unwrap();
         assert_eq!(e2.source, "cache");
         assert_eq!(calls.load(Ordering::SeqCst), 2);
 
         // 4. Force refresh hits remote and deletes removed item `f2` from DB.
         phase.store(1, Ordering::SeqCst);
-        let r4 = cache.list_dir(&driver, &db, "0", "/", true, 300).await.unwrap();
+        let r4 = cache
+            .list_dir(&driver, &db, "0", "/", true, 300)
+            .await
+            .unwrap();
         assert_eq!(r4.source, "remote");
         assert_eq!(calls.load(Ordering::SeqCst), 3);
         assert_eq!(r4.items.len(), 1);

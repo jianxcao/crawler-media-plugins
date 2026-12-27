@@ -2,7 +2,14 @@
 
 extern crate alloc;
 
+#[cfg(target_arch = "wasm32")]
+mod collect;
+#[path = "../../../../packages/wasm-kv/mod.rs"]
+pub mod kv_update;
 pub mod logic;
+#[cfg(test)]
+mod update_tests;
+pub mod updates;
 
 #[cfg(target_arch = "wasm32")]
 #[global_allocator]
@@ -87,14 +94,16 @@ mod guest {
         vec::Vec,
     };
 
+    use crate::collect::{list_enabled_sites, observe};
+    use crate::kv_update::{Host, read};
     use crate::logic::{
-        KV_DATES_INDEX, KV_LAST_NOTIFY, LastNotifyState, SiteDailySnapshot, TaskPayload,
-        build_notification_body, build_summary, date_from_epoch_ms, parse_config, prune_dates,
-        sha256_hex, snap_key,
+        KV_LAST_NOTIFY, LastNotifyState, SiteDailySnapshot, TaskPayload, build_notification_body,
+        build_summary, date_from_epoch_ms, parse_config, sha256_hex, snap_key,
     };
+    use crate::updates;
 
     #[allow(dead_code)]
-    mod wit_bindings {
+    pub(crate) mod wit_bindings {
         wit_bindgen::generate!({
             path: "wit",
             world: "crawler:plugin/task-plugin@1.0.0",
@@ -103,11 +112,8 @@ mod guest {
     }
 
     use wit_bindings::crawler::plugin::{
-        clock, commands, config, kv, log, site,
-        types::{
-            ApiError, Command, CommandRequest, ErrorCode, Message, PageRequest, TaskInput,
-            TaskOutcome,
-        },
+        clock, commands, config,
+        types::{ApiError, Command, CommandRequest, ErrorCode, Message, TaskInput, TaskOutcome},
     };
     use wit_bindings::exports::crawler::plugin::{
         lifecycle::{Guest as LifecycleGuest, HealthState},
@@ -124,42 +130,6 @@ mod guest {
             retry_after_ms: None,
             operation_id: None,
         }
-    }
-
-    fn kv_get_json<T: serde::de::DeserializeOwned>(key: &str) -> Option<(T, String)> {
-        let entry = kv::get(key).ok().flatten()?;
-        let val = serde_json::from_slice(&entry.value).ok()?;
-        Some((val, entry.etag))
-    }
-
-    fn kv_put_json<T: serde::Serialize>(key: &str, value: &T, if_match: Option<&str>) {
-        if let Ok(bytes) = serde_json::to_vec(value) {
-            if let Err(err) = kv::put(key, &bytes, if_match) {
-                let _ = log::write(
-                    log::Level::Warn,
-                    "site-statistic kv put failed",
-                    &[("key".to_string(), key.to_string()), ("error".to_string(), err.message)],
-                );
-            }
-        }
-    }
-
-    fn list_enabled_sites() -> Result<Vec<(String, String, String)>, ApiError> {
-        let mut cursor: Option<String> = None;
-        let mut out = Vec::new();
-        for _ in 0..50 {
-            let page = site::list(&PageRequest { cursor, limit: 100 })?;
-            for item in page.items {
-                if item.enabled {
-                    out.push((item.id, item.handle, item.name));
-                }
-            }
-            match page.next_cursor {
-                Some(next) if !next.is_empty() => cursor = Some(next),
-                _ => break,
-            }
-        }
-        Ok(out)
     }
 
     impl LifecycleGuest for SiteStatisticTask {
@@ -180,7 +150,8 @@ mod guest {
                 .map(|v| v.validated_json)
                 .unwrap_or_else(|_| "{}".to_string());
             let cfg = parse_config(&cfg_raw);
-            let payload: TaskPayload = serde_json::from_str(&input.validated_input).unwrap_or_default();
+            let payload: TaskPayload =
+                serde_json::from_str(&input.validated_input).unwrap_or_default();
 
             let now_ms = clock::now();
             let today = date_from_epoch_ms(now_ms, cfg.timezone_offset_minutes);
@@ -197,138 +168,66 @@ mod guest {
                 .cloned()
                 .collect();
 
-            let (mut today_map, today_etag): (BTreeMap<String, SiteDailySnapshot>, Option<String>) =
-                kv_get_json(&snap_key(&today))
-                    .map(|(m, etag)| (m, Some(etag)))
-                    .unwrap_or_default();
-
-            let mut succeeded = 0usize;
-            let mut failed = 0usize;
-            for (site_id, handle, name) in &targets {
-                match site::stats_detail(handle, payload.force_refresh) {
-                    Ok(stats) => {
-                        succeeded += 1;
-                        today_map.insert(
-                            site_id.clone(),
-                            SiteDailySnapshot {
-                                site_id: site_id.clone(),
-                                name: name.clone(),
-                                updated_day: today.clone(),
-                                observed_at_ms: now_ms,
-                                uploaded: stats.uploaded,
-                                downloaded: stats.downloaded,
-                                ratio: stats.ratio,
-                                bonus: stats.bonus,
-                                seeding: stats.seeding,
-                                seeding_size: stats.seeding_size,
-                                username: stats.username,
-                                user_level: stats.user_level,
-                                error: None,
-                            },
-                        );
-                    }
-                    Err(err) => {
-                        failed += 1;
-                        let _ = log::write(
-                            log::Level::Warn,
-                            "site stats_detail failed",
-                            &[("site_id".to_string(), site_id.clone()), ("error".to_string(), err.message.clone())],
-                        );
-                        today_map
-                            .entry(site_id.clone())
-                            .and_modify(|s| {
-                                if s.uploaded.is_none() && s.downloaded.is_none() {
-                                    s.error = Some(err.message.clone());
-                                }
-                            })
-                            .or_insert(SiteDailySnapshot {
-                                site_id: site_id.clone(),
-                                name: name.clone(),
-                                updated_day: today.clone(),
-                                observed_at_ms: now_ms,
-                                error: Some(err.message),
-                                ..Default::default()
-                            });
-                    }
-                }
-            }
-
-            if !targets.is_empty() {
-                kv_put_json(&snap_key(&today), &today_map, today_etag.as_deref());
-            }
-
-            let (mut dates, dates_etag): (Vec<String>, Option<String>) =
-                kv_get_json(KV_DATES_INDEX)
-                    .map(|(d, etag)| (d, Some(etag)))
-                    .unwrap_or_default();
-            if !targets.is_empty() {
-                dates.push(today.clone());
-            }
-            let (kept, removed) = prune_dates(dates, cfg.retain_days);
-            for old in &removed {
-                let _ = kv::delete(&snap_key(old), None);
-            }
-            kv_put_json(KV_DATES_INDEX, &kept, dates_etag.as_deref());
-
+            let today_map = observe(&targets, &today, now_ms, payload.force_refresh);
+            let failed = today_map
+                .values()
+                .filter(|item| item.error.is_some())
+                .count();
+            let succeeded = today_map.len() - failed;
+            let kept = updates::save_day(&Host, &today, &today_map, cfg.retain_days)?;
             let mut history = BTreeMap::new();
             for day in kept.iter().rev().take(14) {
-                if let Some((map, _)) = kv_get_json::<BTreeMap<String, SiteDailySnapshot>>(&snap_key(day)) {
+                if let Some(map) =
+                    read::<BTreeMap<String, SiteDailySnapshot>, _>(&Host, &snap_key(day))?
+                {
                     history.insert(day.clone(), map);
                 }
             }
             let active_pairs: Vec<(String, String)> = all_sites
                 .into_iter()
-                .filter(|(id, _, _)| cfg.site_ids.is_empty() || cfg.site_ids.iter().any(|s| s == id))
+                .filter(|(id, _, _)| {
+                    cfg.site_ids.is_empty() || cfg.site_ids.iter().any(|s| s == id)
+                })
                 .map(|(id, _, name)| (id, name))
                 .collect();
-            let last_notify_pair: Option<(LastNotifyState, String)> = kv_get_json(KV_LAST_NOTIFY);
-            let summary = build_summary(
-                &today,
-                &cfg,
-                &active_pairs,
-                &history,
-                last_notify_pair.as_ref().map(|(s, _)| s.clone()),
-            );
+            let last_notify = read::<LastNotifyState, _>(&Host, KV_LAST_NOTIFY)?;
+            let summary = build_summary(&today, &cfg, &active_pairs, &history, last_notify.clone());
 
             let mut op_ids = Vec::new();
-            let should_notify = payload
-                .send_notify
-                .unwrap_or(!cfg.notify_type.is_empty());
-            let notify_mode = if cfg.notify_type.is_empty() { "inc" } else { cfg.notify_type.as_str() };
-            if should_notify {
-                if let Some(body) = build_notification_body(&summary, notify_mode) {
-                    let fp = sha256_hex(body.as_bytes());
-                    let duplicate = last_notify_pair.as_ref().is_some_and(|(s, _)| {
-                        s.date == today && s.notify_type == notify_mode && s.fingerprint == fp
-                    });
-                    if !duplicate {
-                        let req = CommandRequest {
-                            action: Command::NotifySend((
-                                Message {
-                                    title: "站点数据统计".to_string(),
-                                    body,
-                                    level: "info".to_string(),
-                                    link: Some("/plugin-apps/cm.site-statistic".to_string()),
-                                },
-                                Vec::new(),
-                            )),
-                            idempotency_key: format!("site-stat:{today}:{notify_mode}:{}", &fp[..16]),
-                            expected_revision: None,
+            let should_notify = payload.send_notify.unwrap_or(!cfg.notify_type.is_empty());
+            let notify_mode = if cfg.notify_type.is_empty() {
+                "inc"
+            } else {
+                cfg.notify_type.as_str()
+            };
+            if should_notify && let Some(body) = build_notification_body(&summary, notify_mode) {
+                let fp = sha256_hex(body.as_bytes());
+                let duplicate = last_notify.as_ref().is_some_and(|s| {
+                    s.date == today && s.notify_type == notify_mode && s.fingerprint == fp
+                });
+                if !duplicate {
+                    let req = CommandRequest {
+                        action: Command::NotifySend((
+                            Message {
+                                title: "站点数据统计".to_string(),
+                                body,
+                                level: "info".to_string(),
+                                link: Some("/plugin-apps/cm.site-statistic".to_string()),
+                            },
+                            Vec::new(),
+                        )),
+                        idempotency_key: format!("site-stat:{today}:{notify_mode}:{}", &fp[..16]),
+                        expected_revision: None,
+                    };
+                    if let Ok(accepted) = commands::submit(&req) {
+                        op_ids.push(accepted.operation_id);
+                        let state = LastNotifyState {
+                            date: today.clone(),
+                            notify_type: notify_mode.to_string(),
+                            fingerprint: fp,
+                            sent_at_ms: now_ms,
                         };
-                        if let Ok(accepted) = commands::submit(&req) {
-                            op_ids.push(accepted.operation_id);
-                            let state = LastNotifyState {
-                                date: today.clone(),
-                                notify_type: notify_mode.to_string(),
-                                fingerprint: fp,
-                                sent_at_ms: now_ms,
-                            };
-                            kv_put_json(
-                                KV_LAST_NOTIFY,
-                                &state,
-                                last_notify_pair.as_ref().map(|(_, e)| e.as_str()),
-                            );
-                        }
+                        updates::save_notification(&Host, &state)?;
                     }
                 }
             }

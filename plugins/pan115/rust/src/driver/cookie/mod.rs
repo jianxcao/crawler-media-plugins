@@ -103,7 +103,9 @@ impl CookieDriver {
             .map(json_val_to_i64)
             .unwrap_or(0);
         if user_id <= 0 {
-            return Err(DriverError::Unauthorized("cookie login check returned empty user_id".into()));
+            return Err(DriverError::Unauthorized(
+                "cookie login check returned empty user_id".into(),
+            ));
         }
         let upload_info_url = format!("{}/app/uploadinfo", self.endpoints.proapi_base);
         let user_key = match self
@@ -128,11 +130,16 @@ impl CookieDriver {
     }
 
     pub async fn list(&self, parent_id: &str) -> Result<Vec<CloudObject>, DriverError> {
-        let cid = if parent_id.trim().is_empty() { "0" } else { parent_id.trim() };
+        let cid = if parent_id.trim().is_empty() {
+            "0"
+        } else {
+            parent_id.trim()
+        };
         let url = format!("{}/files", self.endpoints.webapi_base);
         let mut out = Vec::new();
         let mut offset = 0usize;
         let limit = 1000usize;
+        let mut pages = super::listing::DirectoryPages::default();
         loop {
             self.pace(&url).await;
             let json: serde_json::Value = self
@@ -165,17 +172,20 @@ impl CookieDriver {
                         .to_string(),
                 });
             }
-            let arr = json
-                .get("data")
-                .and_then(|v| v.as_array())
-                .map(Vec::as_slice)
-                .unwrap_or(&[]);
+            let arr = pages.read(&json, cid)?;
             for item in arr {
                 let fid = item.get("fid").map(json_val_to_string).unwrap_or_default();
                 let cid_item = item.get("cid").map(json_val_to_string).unwrap_or_default();
                 let is_dir = fid.is_empty();
+                let id = if is_dir { cid_item } else { fid };
+                let parent = if is_dir {
+                    item.get("pid")
+                } else {
+                    item.get("cid")
+                };
+                pages.record(&id, parent, cid)?;
                 out.push(CloudObject {
-                    id: if is_dir { cid_item.clone() } else { fid },
+                    id,
                     parent_id: cid.to_string(),
                     name: item
                         .get("n")
@@ -197,7 +207,7 @@ impl CookieDriver {
                     updated_at: item.get("te").map(json_val_to_i64).unwrap_or(0),
                 });
             }
-            if arr.len() < limit {
+            if pages.complete(arr.len(), limit) {
                 break;
             }
             offset += arr.len();
@@ -206,7 +216,11 @@ impl CookieDriver {
     }
 
     pub async fn create_folder(&self, parent_id: &str, name: &str) -> Result<String, DriverError> {
-        let pid = if parent_id.trim().is_empty() { "0" } else { parent_id.trim() };
+        let pid = if parent_id.trim().is_empty() {
+            "0"
+        } else {
+            parent_id.trim()
+        };
         let url = format!("{}/files/add", self.endpoints.webapi_base);
         self.pace(&url).await;
         let json: serde_json::Value = self
@@ -251,7 +265,11 @@ impl CookieDriver {
         self.mkdirs_under("0", cloud_path).await
     }
 
-    pub async fn mkdirs_under(&self, start_cid: &str, rel_path: &str) -> Result<String, DriverError> {
+    pub async fn mkdirs_under(
+        &self,
+        start_cid: &str,
+        rel_path: &str,
+    ) -> Result<String, DriverError> {
         let mut cur_id = if start_cid.trim().is_empty() {
             "0".to_string()
         } else {
@@ -326,7 +344,11 @@ impl CookieDriver {
         if file_ids.is_empty() {
             return Ok(());
         }
-        let pid = if to_cid.trim().is_empty() { "0" } else { to_cid.trim() };
+        let pid = if to_cid.trim().is_empty() {
+            "0"
+        } else {
+            to_cid.trim()
+        };
         let url = format!("{}/files/move", self.endpoints.webapi_base);
         self.pace(&url).await;
         let mut form: Vec<(String, String)> = Vec::with_capacity(file_ids.len() + 1);
@@ -362,7 +384,11 @@ impl CookieDriver {
         if file_ids.is_empty() {
             return Ok(());
         }
-        let pid = if to_cid.trim().is_empty() { "0" } else { to_cid.trim() };
+        let pid = if to_cid.trim().is_empty() {
+            "0"
+        } else {
+            to_cid.trim()
+        };
         let url = format!("{}/files/copy", self.endpoints.webapi_base);
         self.pace(&url).await;
         let mut form: Vec<(String, String)> = Vec::with_capacity(file_ids.len() + 1);
@@ -499,7 +525,11 @@ impl CookieDriver {
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string(),
-            file_size: first.get("file_size").map(json_val_to_i64).unwrap_or(0).max(0) as u64,
+            file_size: first
+                .get("file_size")
+                .map(json_val_to_i64)
+                .unwrap_or(0)
+                .max(0) as u64,
             ua_used: client_ua.to_string(),
         })
     }

@@ -2,8 +2,18 @@
 
 extern crate alloc;
 
+#[cfg(target_arch = "wasm32")]
+#[path = "../../wasm-task/src/collect.rs"]
+mod collect;
+#[path = "../../../../packages/wasm-kv/mod.rs"]
+pub mod kv_update;
 #[path = "../../wasm-task/src/logic.rs"]
 pub mod logic;
+#[cfg(test)]
+#[path = "../../wasm-task/src/update_tests.rs"]
+mod update_tests;
+#[path = "../../wasm-task/src/updates.rs"]
+pub mod updates;
 
 #[cfg(target_arch = "wasm32")]
 #[global_allocator]
@@ -90,14 +100,17 @@ mod guest {
     };
     use serde::Deserialize;
 
+    use crate::collect::{list_enabled_sites, observe};
+    use crate::kv_update::{Host, read};
     use crate::logic::{
         KV_DATES_INDEX, KV_LAST_NOTIFY, LastNotifyState, NotifyResult, SiteDailySnapshot,
-        build_summary, date_from_epoch_ms, parse_config, prune_dates, resolve_manual_notification,
-        sha256_hex, snap_key,
+        build_summary, date_from_epoch_ms, parse_config, resolve_manual_notification, sha256_hex,
+        snap_key,
     };
+    use crate::updates;
 
     #[allow(dead_code)]
-    mod wit_bindings {
+    pub(crate) mod wit_bindings {
         wit_bindgen::generate!({
             path: "wit",
             world: "crawler:plugin/endpoint-plugin@1.0.0",
@@ -106,10 +119,10 @@ mod guest {
     }
 
     use wit_bindings::crawler::plugin::{
-        clock, commands, config, kv, site,
+        clock, commands, config,
         types::{
             ApiError, Command, CommandRequest, EndpointRequest, EndpointResponse, ErrorCode,
-            Header, Message, PageRequest,
+            Header, Message,
         },
     };
     use wit_bindings::exports::crawler::plugin::{
@@ -139,49 +152,17 @@ mod guest {
         }
     }
 
-    fn kv_get_json<T: serde::de::DeserializeOwned>(key: &str) -> Option<(T, String)> {
-        let entry = kv::get(key).ok().flatten()?;
-        let val = serde_json::from_slice(&entry.value).ok()?;
-        Some((val, entry.etag))
-    }
-
-    fn kv_put_with_retry(key: &str, bytes: &[u8], if_match: Option<&str>) {
-        if let Err(err) = kv::put(key, bytes, if_match)
-            && matches!(err.code, ErrorCode::Conflict)
-        {
-            let _ = kv::put(key, bytes, None);
-        }
-    }
-
-    fn list_enabled_sites() -> Result<Vec<(String, String, String)>, ApiError> {
-        let mut cursor: Option<String> = None;
-        let mut out = Vec::new();
-        for _ in 0..50 {
-            let page = site::list(&PageRequest { cursor, limit: 100 })?;
-            for item in page.items {
-                if item.enabled {
-                    out.push((item.id, item.handle, item.name));
-                }
-            }
-            match page.next_cursor {
-                Some(next) if !next.is_empty() => cursor = Some(next),
-                _ => break,
-            }
-        }
-        Ok(out)
-    }
-
     fn load_summary(
         today: &str,
         cfg: &crate::logic::PluginConfig,
         all_sites: &[(String, String, String)],
-    ) -> crate::logic::SummaryResponse {
-        let dates: Vec<String> = kv_get_json(KV_DATES_INDEX)
-            .map(|(d, _)| d)
-            .unwrap_or_default();
+    ) -> Result<crate::logic::SummaryResponse, ApiError> {
+        let dates: Vec<String> = read(&Host, KV_DATES_INDEX)?.unwrap_or_default();
         let mut history = BTreeMap::new();
         for day in dates.iter().rev().take(14) {
-            if let Some((map, _)) = kv_get_json::<BTreeMap<String, SiteDailySnapshot>>(&snap_key(day)) {
+            if let Some(map) =
+                read::<BTreeMap<String, SiteDailySnapshot>, _>(&Host, &snap_key(day))?
+            {
                 history.insert(day.clone(), map);
             }
         }
@@ -190,8 +171,14 @@ mod guest {
             .filter(|(id, _, _)| cfg.site_ids.is_empty() || cfg.site_ids.iter().any(|s| s == id))
             .map(|(id, _, name)| (id.clone(), name.clone()))
             .collect();
-        let last_notify = kv_get_json::<LastNotifyState>(KV_LAST_NOTIFY).map(|(s, _)| s);
-        build_summary(today, cfg, &active_pairs, &history, last_notify)
+        let last_notify = read::<LastNotifyState, _>(&Host, KV_LAST_NOTIFY)?;
+        Ok(build_summary(
+            today,
+            cfg,
+            &active_pairs,
+            &history,
+            last_notify,
+        ))
     }
 
     impl LifecycleGuest for SiteStatisticApi {
@@ -216,7 +203,7 @@ mod guest {
             match (request.method.as_str(), path) {
                 ("GET", "/summary") => {
                     let all_sites = list_enabled_sites()?;
-                    let summary = load_summary(&today, &cfg, &all_sites);
+                    let summary = load_summary(&today, &cfg, &all_sites)?;
                     Ok(json_response(200, &summary))
                 }
                 ("POST", "/refresh") => {
@@ -240,69 +227,11 @@ mod guest {
                         })
                         .cloned()
                         .collect();
-                    let (mut today_map, today_etag): (BTreeMap<String, SiteDailySnapshot>, Option<String>) =
-                        kv_get_json(&snap_key(&today))
-                            .map(|(m, e)| (m, Some(e)))
-                            .unwrap_or_default();
-                    for (sid, handle, name) in &targets {
-                        match site::stats_detail(handle, true) {
-                            Ok(stats) => {
-                                today_map.insert(
-                                    sid.clone(),
-                                    SiteDailySnapshot {
-                                        site_id: sid.clone(),
-                                        name: name.clone(),
-                                        updated_day: today.clone(),
-                                        observed_at_ms: now_ms,
-                                        uploaded: stats.uploaded,
-                                        downloaded: stats.downloaded,
-                                        ratio: stats.ratio,
-                                        bonus: stats.bonus,
-                                        seeding: stats.seeding,
-                                        seeding_size: stats.seeding_size,
-                                        username: stats.username,
-                                        user_level: stats.user_level,
-                                        error: None,
-                                    },
-                                );
-                            }
-                            Err(err) => {
-                                today_map
-                                    .entry(sid.clone())
-                                    .and_modify(|s| {
-                                        if s.uploaded.is_none() && s.downloaded.is_none() {
-                                            s.error = Some(err.message.clone());
-                                        }
-                                    })
-                                    .or_insert(SiteDailySnapshot {
-                                        site_id: sid.clone(),
-                                        name: name.clone(),
-                                        updated_day: today.clone(),
-                                        observed_at_ms: now_ms,
-                                        error: Some(err.message),
-                                        ..Default::default()
-                                    });
-                            }
-                        }
-                    }
+                    let today_map = observe(&targets, &today, now_ms, true);
                     if !targets.is_empty() {
-                        if let Ok(bytes) = serde_json::to_vec(&today_map) {
-                            kv_put_with_retry(&snap_key(&today), &bytes, today_etag.as_deref());
-                        }
-                        let (mut dates, dates_etag): (Vec<String>, Option<String>) =
-                            kv_get_json(KV_DATES_INDEX)
-                                .map(|(d, e)| (d, Some(e)))
-                                .unwrap_or_default();
-                        dates.push(today.clone());
-                        let (kept, removed) = prune_dates(dates, cfg.retain_days);
-                        for old in &removed {
-                            let _ = kv::delete(&snap_key(old), None);
-                        }
-                        if let Ok(bytes) = serde_json::to_vec(&kept) {
-                            kv_put_with_retry(KV_DATES_INDEX, &bytes, dates_etag.as_deref());
-                        }
+                        updates::save_day(&Host, &today, &today_map, cfg.retain_days)?;
                     }
-                    let mut summary = load_summary(&today, &cfg, &all_sites);
+                    let mut summary = load_summary(&today, &cfg, &all_sites)?;
                     if payload.send_notify {
                         match resolve_manual_notification(&summary, &cfg.notify_type) {
                             Ok((mode, body, note)) => {
@@ -313,30 +242,27 @@ mod guest {
                                             title: "站点数据统计".to_string(),
                                             body,
                                             level: "info".to_string(),
-                                            link: Some("/plugin-apps/cm.site-statistic".to_string()),
+                                            link: Some(
+                                                "/plugin-apps/cm.site-statistic".to_string(),
+                                            ),
                                         },
                                         Vec::new(),
                                     )),
-                                    idempotency_key: format!("site-stat-manual:{now_ms}:{}", &fp[..12]),
+                                    idempotency_key: format!(
+                                        "site-stat-manual:{now_ms}:{}",
+                                        &fp[..12]
+                                    ),
                                     expected_revision: None,
                                 };
                                 match commands::submit(&req) {
                                     Ok(_) => {
-                                        let last_etag = kv_get_json::<LastNotifyState>(KV_LAST_NOTIFY)
-                                            .map(|(_, e)| e);
                                         let state = LastNotifyState {
                                             date: today,
                                             notify_type: mode.to_string(),
                                             fingerprint: fp,
                                             sent_at_ms: now_ms,
                                         };
-                                        if let Ok(bytes) = serde_json::to_vec(&state) {
-                                            kv_put_with_retry(
-                                                KV_LAST_NOTIFY,
-                                                &bytes,
-                                                last_etag.as_deref(),
-                                            );
-                                        }
+                                        updates::save_notification(&Host, &state)?;
                                         summary.notify_result = Some(NotifyResult {
                                             sent: true,
                                             mode: mode.to_string(),

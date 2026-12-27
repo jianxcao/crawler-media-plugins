@@ -43,6 +43,12 @@ pub struct TransferCompletedEvent {
     pub library_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_revision: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_version: Option<String>,
     pub media_id: String,
     pub relative_path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -76,6 +82,12 @@ pub struct ReplaceWithStrmAction {
     pub library_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_revision: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_version: Option<String>,
     pub relative_path: String,
     pub strm_url: String,
     pub delete_local: bool,
@@ -114,9 +126,25 @@ impl PluginAction {
     }
 }
 
+/// Validate that an outbound plugin action ID can be represented safely as a
+/// single percent-encoded URL path segment.
+pub fn validate_action_id(action_id: &str) -> Result<(), String> {
+    if action_id.is_empty()
+        || matches!(action_id, "." | "..")
+        || action_id.chars().any(char::is_control)
+    {
+        return Err(
+            "action_id must be non-empty, not '.' or '..', and free of control characters".into(),
+        );
+    }
+    Ok(())
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingActionsResponse {
     pub items: Vec<PluginAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

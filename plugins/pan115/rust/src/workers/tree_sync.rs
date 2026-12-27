@@ -33,8 +33,11 @@ pub fn decode_utf16le(bytes: &[u8]) -> String {
         bytes
     };
     let units: Vec<u16> = data
-        .chunks_exact(2)
-        .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .copied()
+        .map(u16::from_le_bytes)
         .collect();
     String::from_utf16_lossy(&units)
 }
@@ -89,7 +92,9 @@ pub fn parse_tree_entries(bytes: &[u8], cloud_dir: &str) -> Vec<String> {
 
     let root_sep = "|——";
     if let Some(idx) = first_line.find(root_sep) {
-        let mut root_name = first_line[idx + root_sep.len()..].trim_end_matches('\r').to_string();
+        let mut root_name = first_line[idx + root_sep.len()..]
+            .trim_end_matches('\r')
+            .to_string();
         if root_name == "根目录" {
             root_name.clear();
         }
@@ -234,7 +239,7 @@ pub async fn crawl_via_export_tree(
         let cookie_del = cookie.clone();
         let fid = exported.file_id.clone();
         tokio::spawn(async move {
-            if let Err(err) = cookie_del.delete(&[fid.clone()]).await {
+            if let Err(err) = cookie_del.delete(std::slice::from_ref(&fid)).await {
                 tracing::warn!(file_id = %fid, error = %err, "删除云端临时导出目录树文件失败");
             }
         });
@@ -242,20 +247,25 @@ pub async fn crawl_via_export_tree(
 
     dl_res.map_err(|e| format!("下载目录树文件失败: {e}"))?;
     let read_res = tokio::fs::read(&tmp_path).await;
-    let _ = tokio::fs::remove_file(&tmp_path).await;
+    if let Err(error) = tokio::fs::remove_file(&tmp_path).await {
+        tracing::warn!(%error, path=%tmp_path.display(), "清理本地导出目录树文件失败");
+    }
     let bytes = read_res.map_err(|e| format!("读取目录树文件失败: {e}"))?;
 
-    let file_paths = parse_tree_entries(&bytes, cloud_dir);
+    Ok(parse_cached_entries(state, &bytes, cloud_dir))
+}
+
+fn parse_cached_entries(state: &AppState, bytes: &[u8], cloud_dir: &str) -> Vec<CloudEntry> {
+    let file_paths = parse_tree_entries(bytes, cloud_dir);
     tracing::info!(cloud_dir = %cloud_dir, files = file_paths.len(), "目录树文件解析完成");
 
     let mut entries = Vec::with_capacity(file_paths.len());
     for path in file_paths {
-        let name = path
-            .rsplit('/')
-            .next()
-            .unwrap_or("")
-            .to_string();
-        let cached = state.catalog_db.get_by_path(&path).ok().flatten();
+        let name = path.rsplit('/').next().unwrap_or("").to_string();
+        let cached = state.catalog_db.get_by_path(&path).unwrap_or_else(|error| {
+            tracing::warn!(%error, %path, "读取目录缓存失败，保留导出路径");
+            None
+        });
         let pick_code = cached
             .as_ref()
             .map(|c| c.pick_code.clone())
@@ -281,7 +291,7 @@ pub async fn crawl_via_export_tree(
             updated_at: 0,
         });
     }
-    Ok(entries)
+    entries
 }
 
 #[cfg(test)]

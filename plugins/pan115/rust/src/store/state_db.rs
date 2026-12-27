@@ -1,11 +1,15 @@
 //! `pan115_state.db`: independent plugin state (events, uploads, actions, check-in, life events, STRM tasks).
 
-mod life;
+mod actions;
+pub(crate) mod life;
+mod uploads;
+
+pub use actions::QueueStats;
+use actions::insert_action;
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use crawler_process_plugin_sdk::PluginAction;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
@@ -21,12 +25,18 @@ fn current_epoch_ms() -> i64 {
         .unwrap_or(0)
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct UploadJobRecord {
     pub id: String,
     pub event_id: String,
     pub library_id: String,
     pub root_id: String,
+    pub file_id: Option<String>,
+    pub file_revision: Option<i64>,
+    pub source_version: Option<String>,
+    pub cloud_parent_id: String,
+    pub cloud_name: String,
+    pub content_sha1: String,
     pub relative_path: String,
     pub local_path: String,
     pub target_dir: String,
@@ -41,17 +51,6 @@ pub struct UploadJobRecord {
     pub error: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct PendingActionRecord {
-    pub action_id: String,
-    pub kind: String,
-    pub payload_json: String,
-    pub ack_outcome: Option<String>,
-    pub ack_detail: Option<String>,
-    pub created_at: i64,
-    pub acked_at: Option<i64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -97,221 +96,61 @@ pub struct StateDb {
     life_polling: Arc<std::sync::atomic::AtomicBool>,
 }
 
+pub(super) const LAYOUT: super::layout::Layout = super::layout::Layout {
+    file: "pan115_state.db",
+    application_id: 0x50315354,
+    version: 1,
+    synchronous: "FULL",
+    ddl: &[include_str!("state.sql"), life::SCHEMA],
+};
+
 impl StateDb {
     pub fn open(data_dir: &Path) -> Result<Self, StoreError> {
-        std::fs::create_dir_all(data_dir)?;
-        let path = data_dir.join("pan115_state.db");
-        let conn = Connection::open(path)?;
-        conn.execute_batch(
-            "PRAGMA journal_mode = WAL;
-             PRAGMA synchronous = NORMAL;
-             CREATE TABLE IF NOT EXISTS processed_events (
-                 event_id TEXT PRIMARY KEY,
-                 event_kind TEXT NOT NULL,
-                 processed_at INTEGER NOT NULL
-             );
-             CREATE TABLE IF NOT EXISTS upload_jobs (
-                 id TEXT PRIMARY KEY,
-                 event_id TEXT NOT NULL,
-                 library_id TEXT NOT NULL,
-                 root_id TEXT NOT NULL DEFAULT '',
-                 relative_path TEXT NOT NULL,
-                 local_path TEXT NOT NULL,
-                 target_dir TEXT NOT NULL,
-                 status TEXT NOT NULL,
-                 progress_pct REAL NOT NULL DEFAULT 0,
-                 size_bytes INTEGER NOT NULL DEFAULT 0,
-                 cloud_file_id TEXT NOT NULL DEFAULT '',
-                 pick_code TEXT NOT NULL DEFAULT '',
-                 strm_url TEXT NOT NULL DEFAULT '',
-                 delete_local INTEGER NOT NULL DEFAULT 1,
-                 rapid_hit INTEGER NOT NULL DEFAULT 0,
-                 error TEXT,
-                 created_at INTEGER NOT NULL,
-                 updated_at INTEGER NOT NULL
-             );
-             CREATE INDEX IF NOT EXISTS idx_upload_jobs_created ON upload_jobs(created_at DESC);
-             CREATE TABLE IF NOT EXISTS pending_actions (
-                 action_id TEXT PRIMARY KEY,
-                 kind TEXT NOT NULL,
-                 payload_json TEXT NOT NULL,
-                 ack_outcome TEXT,
-                 ack_detail TEXT,
-                 created_at INTEGER NOT NULL,
-                 acked_at INTEGER
-             );
-             CREATE TABLE IF NOT EXISTS checkin_history (
-                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                 day_key TEXT NOT NULL,
-                 status TEXT NOT NULL,
-                 message TEXT NOT NULL,
-                 created_at INTEGER NOT NULL
-             );
-             CREATE TABLE IF NOT EXISTS strm_tasks (
-                 id TEXT PRIMARY KEY,
-                 mode TEXT NOT NULL,
-                 cloud_dir TEXT NOT NULL,
-                 output_dir TEXT NOT NULL,
-                 status TEXT NOT NULL,
-                 total_files INTEGER NOT NULL DEFAULT 0,
-                 written_files INTEGER NOT NULL DEFAULT 0,
-                 deleted_files INTEGER NOT NULL DEFAULT 0,
-                 error TEXT,
-                 created_at INTEGER NOT NULL,
-                 updated_at INTEGER NOT NULL
-             );",
-        )?;
-        conn.execute_batch(life::SCHEMA)?;
+        let conn = LAYOUT.open(data_dir)?;
         let db = Self {
             conn: Arc::new(Mutex::new(conn)),
             life_polling: Default::default(),
         };
-        let _ = db.prune_expired_history(current_epoch_ms());
+        db.prune_expired_history(current_epoch_ms())?;
         Ok(db)
     }
 
-    pub fn mark_event_if_new(&self, event_id: &str, event_kind: &str, now_ms: i64) -> Result<bool, StoreError> {
-        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        let changed = conn.execute(
-            "INSERT OR IGNORE INTO processed_events (event_id, event_kind, processed_at) VALUES (?1, ?2, ?3)",
-            params![event_id, event_kind, now_ms],
-        )?;
-        Ok(changed > 0)
-    }
-
-    pub fn upsert_upload_job(&self, job: &UploadJobRecord) -> Result<(), StoreError> {
-        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        conn.execute(
-            "INSERT INTO upload_jobs (
-                id, event_id, library_id, root_id, relative_path, local_path, target_dir,
-                status, progress_pct, size_bytes, cloud_file_id, pick_code, strm_url,
-                delete_local, rapid_hit, error, created_at, updated_at
-             ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)
-             ON CONFLICT(id) DO UPDATE SET
-               status = excluded.status,
-               progress_pct = excluded.progress_pct,
-               size_bytes = excluded.size_bytes,
-               cloud_file_id = excluded.cloud_file_id,
-               pick_code = excluded.pick_code,
-               strm_url = excluded.strm_url,
-               rapid_hit = excluded.rapid_hit,
-               error = excluded.error,
-               updated_at = excluded.updated_at",
-            params![
-                job.id,
-                job.event_id,
-                job.library_id,
-                job.root_id,
-                job.relative_path,
-                job.local_path,
-                job.target_dir,
-                job.status,
-                job.progress_pct,
-                i64::try_from(job.size_bytes).unwrap_or(i64::MAX),
-                job.cloud_file_id,
-                job.pick_code,
-                job.strm_url,
-                if job.delete_local { 1i64 } else { 0i64 },
-                if job.rapid_hit { 1i64 } else { 0i64 },
-                job.error,
-                job.created_at,
-                job.updated_at,
-            ],
-        )?;
-        Ok(())
-    }
-
-    pub fn get_upload_job(&self, id: &str) -> Result<Option<UploadJobRecord>, StoreError> {
-        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        Ok(conn
-            .query_row(
-                "SELECT id, event_id, library_id, root_id, relative_path, local_path, target_dir,
-                        status, progress_pct, size_bytes, cloud_file_id, pick_code, strm_url,
-                        delete_local, rapid_hit, error, created_at, updated_at
-                 FROM upload_jobs WHERE id = ?1",
-                params![id],
-                row_to_upload_job,
-            )
-            .optional()?)
-    }
-
-    pub fn list_upload_jobs(&self, limit: usize) -> Result<Vec<UploadJobRecord>, StoreError> {
-        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        let mut stmt = conn.prepare(
-            "SELECT id, event_id, library_id, root_id, relative_path, local_path, target_dir,
-                    status, progress_pct, size_bytes, cloud_file_id, pick_code, strm_url,
-                    delete_local, rapid_hit, error, created_at, updated_at
-             FROM upload_jobs ORDER BY created_at DESC LIMIT ?1",
-        )?;
-        let rows = stmt
-            .query_map(params![limit.clamp(1, 500) as i64], row_to_upload_job)?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(rows)
-    }
-
-    pub fn record_action(&self, action: &PluginAction, now_ms: i64) -> Result<(), StoreError> {
-        let kind = match action {
-            PluginAction::ReplaceWithStrm(_) => "replace_with_strm",
-            PluginAction::LibraryRefresh(_) => "library_refresh",
-        };
-        let payload_json = serde_json::to_string(action)?;
-        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        conn.execute(
-            "INSERT OR IGNORE INTO pending_actions (action_id, kind, payload_json, created_at)
-             VALUES (?1, ?2, ?3, ?4)",
-            params![action.action_id(), kind, payload_json, now_ms],
-        )?;
-        Ok(())
-    }
-
-    pub fn ack_action(
-        &self,
-        action_id: &str,
-        outcome: &str,
-        detail: Option<&str>,
-        now_ms: i64,
-    ) -> Result<(), StoreError> {
-        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        conn.execute(
-            "UPDATE pending_actions SET ack_outcome = ?2, ack_detail = ?3, acked_at = ?4
-             WHERE action_id = ?1",
-            params![action_id, outcome, detail, now_ms],
-        )?;
-        Ok(())
-    }
-
-    pub fn list_unacked_actions(&self) -> Result<Vec<PluginAction>, StoreError> {
-        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        let mut stmt = conn.prepare(
-            "SELECT payload_json FROM pending_actions WHERE acked_at IS NULL ORDER BY created_at ASC",
-        )?;
-        let raw_list = stmt
-            .query_map([], |r| r.get::<_, String>(0))?
-            .collect::<Result<Vec<_>, _>>()?;
-        let mut out = Vec::with_capacity(raw_list.len());
-        for raw in raw_list {
-            if let Ok(act) = serde_json::from_str::<PluginAction>(&raw) {
-                out.push(act);
-            }
-        }
-        Ok(out)
-    }
-
+    /// Retain receipts and event IDs well beyond the host delivery window. Pending
+    /// work, including uploads awaiting manual reconciliation, has no time limit.
     pub fn prune_expired_history(&self, now_ms: i64) -> Result<(usize, usize), StoreError> {
         let cutoff = now_ms.saturating_sub(HISTORY_RETENTION_MS);
-        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        let checkin_deleted = conn.execute(
+        let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let tx = conn.transaction()?;
+        let checkins = tx.execute(
             "DELETE FROM checkin_history WHERE created_at < ?1",
-            params![cutoff],
+            [cutoff],
         )?;
-        let events_deleted = conn.execute(
-            "DELETE FROM life_events WHERE synced_at < ?1",
-            params![cutoff],
+        let events = tx.execute(
+            "DELETE FROM life_events WHERE applied_at IS NOT NULL AND synced_at < ?1",
+            [cutoff],
         )?;
-        Ok((checkin_deleted, events_deleted))
+        tx.execute("DELETE FROM pending_actions WHERE acked_at < ?1", [cutoff])?;
+        tx.execute(
+            "DELETE FROM upload_jobs WHERE status IN ('uploaded','replaced','rejected','failed')
+             AND updated_at < ?1 AND NOT EXISTS (SELECT 1 FROM pending_actions WHERE upload_id=upload_jobs.id)",
+            [cutoff],
+        )?;
+        tx.execute(
+            "DELETE FROM processed_events WHERE processed_at < ?1
+             AND NOT EXISTS (SELECT 1 FROM upload_jobs WHERE event_id=processed_events.event_id)",
+            [cutoff],
+        )?;
+        tx.commit()?;
+        Ok((checkins, events))
     }
 
-    pub fn record_checkin(&self, day_key: &str, status: &str, message: &str, now_ms: i64) -> Result<(), StoreError> {
+    pub fn record_checkin(
+        &self,
+        day_key: &str,
+        status: &str,
+        message: &str,
+        now_ms: i64,
+    ) -> Result<(), StoreError> {
         let cutoff = now_ms.saturating_sub(HISTORY_RETENTION_MS);
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         conn.execute(
@@ -435,43 +274,27 @@ fn row_to_strm_task(r: &rusqlite::Row<'_>) -> rusqlite::Result<StrmTaskRecord> {
     })
 }
 
-fn row_to_upload_job(r: &rusqlite::Row<'_>) -> rusqlite::Result<UploadJobRecord> {
-    let size: i64 = r.get(9)?;
-    let del: i64 = r.get(13)?;
-    let rapid: i64 = r.get(14)?;
-    Ok(UploadJobRecord {
-        id: r.get(0)?,
-        event_id: r.get(1)?,
-        library_id: r.get(2)?,
-        root_id: r.get(3)?,
-        relative_path: r.get(4)?,
-        local_path: r.get(5)?,
-        target_dir: r.get(6)?,
-        status: r.get(7)?,
-        progress_pct: r.get(8)?,
-        size_bytes: size.max(0) as u64,
-        cloud_file_id: r.get(10)?,
-        pick_code: r.get(11)?,
-        strm_url: r.get(12)?,
-        delete_local: del != 0,
-        rapid_hit: rapid != 0,
-        error: r.get(15)?,
-        created_at: r.get(16)?,
-        updated_at: r.get(17)?,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crawler_process_plugin_sdk::LibraryRefreshAction;
+    use crawler_process_plugin_sdk::{
+        ActionAckOutcome, ActionAckRequest, LibraryRefreshAction, PluginAction,
+    };
 
     #[test]
     fn state_db_dedups_events_persists_actions_checkin_and_life_events() {
         let dir = tempfile::tempdir().unwrap();
         let db = StateDb::open(dir.path()).unwrap();
-        assert!(db.mark_event_if_new("ev-1", "transfer.completed", 100).unwrap());
-        assert!(!db.mark_event_if_new("ev-1", "transfer.completed", 101).unwrap());
+        assert!(
+            db.accept_event("ev-1", "transfer.completed", 100, None)
+                .unwrap()
+                .0
+        );
+        assert!(
+            !db.accept_event("ev-1", "transfer.completed", 101, None)
+                .unwrap()
+                .0
+        );
 
         let act = PluginAction::LibraryRefresh(LibraryRefreshAction {
             action_id: "act-1".into(),
@@ -481,12 +304,21 @@ mod tests {
             paths: Vec::new(),
         });
         db.record_action(&act, 200).unwrap();
-        assert_eq!(db.list_unacked_actions().unwrap().len(), 1);
-        db.ack_action("act-1", "applied", None, 201).unwrap();
-        assert!(db.list_unacked_actions().unwrap().is_empty());
+        assert_eq!(db.pending_page(None, 50).unwrap().items.len(), 1);
+        db.ack_action(
+            "act-1",
+            &ActionAckRequest {
+                outcome: ActionAckOutcome::Applied,
+                detail: None,
+            },
+            201,
+        )
+        .unwrap();
+        assert!(db.pending_page(None, 50).unwrap().items.is_empty());
 
         let now = current_epoch_ms();
-        db.record_checkin("2026-12-25", "signed", "签到成功", now).unwrap();
+        db.record_checkin("2026-12-25", "signed", "签到成功", now)
+            .unwrap();
         assert_eq!(db.list_checkin_history(10).unwrap().len(), 1);
 
         db.save_life_event_cursor(99, 400).unwrap();
@@ -501,13 +333,15 @@ mod tests {
         let old = now - HISTORY_RETENTION_MS - 1_000;
         let recent = now;
 
-        db.record_checkin("2025-01-01", "signed", "old", old).unwrap();
-        db.record_checkin("2026-12-25", "signed", "recent", recent).unwrap();
+        db.record_checkin("2025-01-01", "signed", "old", old)
+            .unwrap();
+        db.record_checkin("2026-12-25", "signed", "recent", recent)
+            .unwrap();
         let ci = db.list_checkin_history(10).unwrap();
         assert_eq!(ci.len(), 1);
         assert_eq!(ci[0].day_key, "2026-12-25");
 
-        db.insert_life_events(&[
+        let history = [
             LifeEventItem {
                 event_id: 1,
                 event_type: 2,
@@ -530,8 +364,15 @@ mod tests {
                 raw_date: String::new(),
                 synced_at: recent,
             },
-        ])
-        .unwrap();
+        ];
+        let checkpoint = life::Checkpoint {
+            last_event_id: 2,
+            last_poll_at: now,
+            ..Default::default()
+        };
+        db.receive_life_page(checkpoint, &history.map(|event| (event, false)))
+            .unwrap();
+        assert_eq!(db.prune_expired_history(now).unwrap(), (0, 1));
         let evs = db.list_life_events(10).unwrap();
         assert_eq!(evs.len(), 1);
         assert_eq!(evs[0].event_id, 2);

@@ -1,5 +1,6 @@
 //! Background workers and shared application state for `cm.pan115`.
 
+mod action_store;
 pub mod bulk_strm;
 pub mod cache_dir;
 pub mod checkin;
@@ -14,10 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use crawler_process_plugin_sdk::{
-    ActionAckRequest, ActionHub, ActionStore, LibraryRoots, ListenTarget, PluginAction,
-    PluginRuntimeEnv,
-};
+use crawler_process_plugin_sdk::{ActionHub, LibraryRoots, ListenTarget, PluginRuntimeEnv};
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
 use tokio::sync::{RwLock, broadcast};
@@ -31,64 +29,6 @@ use crate::store::{CatalogDb, StateDb, UploadJobRecord};
 use cache_dir::DirCacheManager;
 
 type HmacSha256 = Hmac<Sha256>;
-
-/// `ActionStore` implementation backed directly by `pan115_state.db`.
-pub struct SqliteActionStore {
-    state_db: StateDb,
-}
-
-impl SqliteActionStore {
-    pub fn new(state_db: StateDb) -> Self {
-        Self { state_db }
-    }
-}
-
-impl ActionStore for SqliteActionStore {
-    fn push(&self, action: PluginAction) {
-        if let Err(err) = self.state_db.record_action(&action, now_ms()) {
-            tracing::error!(action_id = %action.action_id(), error = %err, "持久化宿主动作失败");
-        }
-    }
-
-    fn pending(&self, limit: usize) -> Vec<PluginAction> {
-        match self.state_db.list_unacked_actions() {
-            Ok(mut items) => {
-                items.truncate(limit);
-                items
-            }
-            Err(err) => {
-                tracing::error!(error = %err, "读取待确认宿主动作失败");
-                Vec::new()
-            }
-        }
-    }
-
-    fn ack(&self, action_id: &str, ack: &ActionAckRequest) -> bool {
-        let outcome = match ack.outcome {
-            crawler_process_plugin_sdk::ActionAckOutcome::Applied => "applied",
-            crawler_process_plugin_sdk::ActionAckOutcome::Duplicate => "duplicate",
-            crawler_process_plugin_sdk::ActionAckOutcome::Rejected => "rejected",
-        };
-        let exists = self
-            .state_db
-            .list_unacked_actions()
-            .map(|items| items.iter().any(|a| a.action_id() == action_id))
-            .unwrap_or(false);
-        if !exists {
-            return false;
-        }
-        match self
-            .state_db
-            .ack_action(action_id, outcome, ack.detail.as_deref(), now_ms())
-        {
-            Ok(()) => true,
-            Err(err) => {
-                tracing::error!(action_id = %action_id, error = %err, "确认宿主动作失败");
-                false
-            }
-        }
-    }
-}
 
 /// Shared runtime state passed to axum routers and background tasks.
 #[derive(Clone)]
@@ -115,7 +55,9 @@ pub struct AppState {
 }
 
 impl AppState {
-    pub async fn init(env: PluginRuntimeEnv) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+    pub async fn init(
+        env: PluginRuntimeEnv,
+    ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         Self::init_with_logging(env, LogBuffer::default(), LogLevelControl::default()).await
     }
 
@@ -146,12 +88,12 @@ impl AppState {
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| "http://127.0.0.1:18765".into()),
         };
+        crate::store::preflight(&env.data_dir)?;
         let cfg = Pan115Config::load_or_create_with_base(&env.data_dir, &listen_base)?;
         let catalog_db = CatalogDb::open(&env.data_dir)?;
         let state_db = StateDb::open(&env.data_dir)?;
-        if let Ok(interrupted) = state_db.mark_interrupted_strm_tasks(now_ms())
-            && interrupted > 0
-        {
+        let interrupted = state_db.mark_interrupted_strm_tasks(now_ms())?;
+        if interrupted > 0 {
             tracing::warn!(
                 count = interrupted,
                 "检测到上次未完成的 STRM 同步任务，已标记为中断失败"
@@ -162,9 +104,11 @@ impl AppState {
             .pool_max_idle_per_host(8)
             .build()?;
         let driver = Arc::new(UnifiedDriver::new(client));
-        let action_store = Arc::new(SqliteActionStore::new(state_db.clone()));
-        let action_hub = ActionHub::new(action_store);
         let (upload_tx, _) = broadcast::channel(128);
+        let action_hub = ActionHub::new(Arc::new(action_store::SqliteActionStore {
+            state_db: state_db.clone(),
+            upload_tx: upload_tx.clone(),
+        }));
         let library_roots = Arc::new(RwLock::new(env.library_roots.clone()));
         let state = Self {
             env,
@@ -185,6 +129,7 @@ impl AppState {
         };
         let cb = state.open_token_refreshed_callback();
         state.driver.reload_from_config(&cfg, Some(cb)).await;
+        life_events::spawn_admin_recovery(state.clone());
         Ok(state)
     }
 
@@ -214,10 +159,6 @@ impl AppState {
         let cb = self.open_token_refreshed_callback();
         self.driver.reload_from_config(&next, Some(cb)).await;
         Ok(())
-    }
-
-    pub fn enqueue_action(&self, action: PluginAction) {
-        self.action_hub.enqueue(action);
     }
 
     pub fn track_job(&self) -> ActiveJobGuard {
@@ -291,8 +232,8 @@ pub fn now_ms() -> i64 {
 }
 
 pub fn compute_strm_sig(secret: &str, pick_code: &str) -> String {
-    let mut mac = HmacSha256::new_from_slice(secret.as_bytes())
-        .expect("HMAC accepts keys of any length");
+    let mut mac =
+        HmacSha256::new_from_slice(secret.as_bytes()).expect("HMAC accepts keys of any length");
     mac.update(pick_code.as_bytes());
     hex::encode(mac.finalize().into_bytes())
 }
@@ -304,13 +245,18 @@ pub fn verify_strm_sig(secret: &str, pick_code: &str, provided_hex: &str) -> boo
     let Ok(provided) = hex::decode(provided_hex.trim()) else {
         return false;
     };
-    let mut mac = HmacSha256::new_from_slice(secret.as_bytes())
-        .expect("HMAC accepts keys of any length");
+    let mut mac =
+        HmacSha256::new_from_slice(secret.as_bytes()).expect("HMAC accepts keys of any length");
     mac.update(pick_code.as_bytes());
     mac.verify_slice(&provided).is_ok()
 }
 
-pub fn build_strm_url(public_base_url: &str, plugin_id: &str, secret: &str, pick_code: &str) -> String {
+pub fn build_strm_url(
+    public_base_url: &str,
+    plugin_id: &str,
+    secret: &str,
+    pick_code: &str,
+) -> String {
     let base = public_base_url.trim().trim_end_matches('/');
     let sig = compute_strm_sig(secret, pick_code);
     let encoded_pc = url::form_urlencoded::byte_serialize(pick_code.as_bytes()).collect::<String>();
@@ -318,7 +264,9 @@ pub fn build_strm_url(public_base_url: &str, plugin_id: &str, secret: &str, pick
     if Url::parse(&raw).is_ok() {
         raw
     } else {
-        format!("http://127.0.0.1:18765/api/v1/plugins/{plugin_id}/public/play/{encoded_pc}?sig={sig}")
+        format!(
+            "http://127.0.0.1:18765/api/v1/plugins/{plugin_id}/public/play/{encoded_pc}?sig={sig}"
+        )
     }
 }
 
@@ -332,16 +280,23 @@ pub fn build_strm_path_url(
     let base = public_base_url.trim().trim_end_matches('/');
     let sig = compute_strm_sig(secret, &norm);
     let encoded_path = url::form_urlencoded::byte_serialize(norm.as_bytes()).collect::<String>();
-    let raw = format!("{base}/api/v1/plugins/{plugin_id}/public/play/_path?path={encoded_path}&sig={sig}");
+    let raw = format!(
+        "{base}/api/v1/plugins/{plugin_id}/public/play/_path?path={encoded_path}&sig={sig}"
+    );
     if Url::parse(&raw).is_ok() {
         raw
     } else {
-        format!("http://127.0.0.1:18765/api/v1/plugins/{plugin_id}/public/play/_path?path={encoded_path}&sig={sig}")
+        format!(
+            "http://127.0.0.1:18765/api/v1/plugins/{plugin_id}/public/play/_path?path={encoded_path}&sig={sig}"
+        )
     }
 }
 
 /// Canonicalize `candidate` (or its nearest existing ancestor) and verify it lies inside `allowed_dirs`.
-pub fn ensure_within_allowed_dirs(candidate: &Path, allowed_dirs: &[PathBuf]) -> Result<PathBuf, String> {
+pub fn ensure_within_allowed_dirs(
+    candidate: &Path,
+    allowed_dirs: &[PathBuf],
+) -> Result<PathBuf, String> {
     if allowed_dirs.is_empty() {
         // Standalone mode without host-enforced writable dir slots.
         return Ok(candidate.to_path_buf());
@@ -408,7 +363,12 @@ mod tests {
         assert!(!verify_strm_sig(secret, "pc_abc", "0000"));
         assert!(!verify_strm_sig("", "pc_abc", &sig));
 
-        let url = build_strm_path_url("http://127.0.0.1:18765", "cm.pan115", secret, "/test/Show/E01.mkv");
+        let url = build_strm_path_url(
+            "http://127.0.0.1:18765",
+            "cm.pan115",
+            secret,
+            "/test/Show/E01.mkv",
+        );
         let parsed = Url::parse(&url).unwrap();
         assert_eq!(parsed.path(), "/api/v1/plugins/cm.pan115/public/play/_path");
         let qpath = parsed.query_pairs().find(|(k, _)| k == "path").unwrap().1;

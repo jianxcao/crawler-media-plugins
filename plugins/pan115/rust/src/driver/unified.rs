@@ -17,8 +17,7 @@ use super::cookie::{CookieDriver, appver};
 use super::open_api::{OpenApiDriver, OpenTokenState, TokenRefreshedCallback};
 use super::rate_limit::HostRateLimiter;
 use super::{
-    CheckInOutcome, CloudObject, DownloadLink, DriverError, LifeEventPage, SpaceInfo,
-    UploadOutcome,
+    CheckInOutcome, CloudObject, DownloadLink, DriverError, LifeEventPage, SpaceInfo, UploadOutcome,
 };
 use crate::config::Pan115Config;
 use crate::store::CloudEntry;
@@ -227,14 +226,20 @@ impl UnifiedDriver {
         if let Some(drv) = o {
             return drv.list(parent_id).await;
         }
-        Err(DriverError::NotConfigured("no 115 cookie or open_api credentials"))
+        Err(DriverError::NotConfigured(
+            "no 115 cookie or open_api credentials",
+        ))
     }
 
     pub async fn mkdirs(&self, cloud_path: &str) -> Result<String, DriverError> {
         self.mkdirs_under("0", cloud_path).await
     }
 
-    pub async fn mkdirs_under(&self, start_cid: &str, rel_path: &str) -> Result<String, DriverError> {
+    pub async fn mkdirs_under(
+        &self,
+        start_cid: &str,
+        rel_path: &str,
+    ) -> Result<String, DriverError> {
         let o = self.open_api.read().await.clone();
         if let Some(drv) = o {
             return drv.mkdirs_under(start_cid, rel_path).await;
@@ -306,20 +311,25 @@ impl UnifiedDriver {
         Err(DriverError::NotConfigured("no 115 credentials"))
     }
 
-    pub async fn put_file(
+    pub(crate) async fn put_file(
         &self,
         parent_id: &str,
         file_path: &Path,
         file_name: &str,
+        digest: crate::driver::UploadDigest,
         on_progress: &(dyn Fn(f64) + Send + Sync),
     ) -> Result<UploadOutcome, DriverError> {
         let o = self.open_api.read().await.clone();
         if let Some(drv) = o {
-            return drv.put_file(parent_id, file_path, file_name, on_progress).await;
+            return drv
+                .put_file(parent_id, file_path, file_name, digest, on_progress)
+                .await;
         }
         let c = self.cookie.read().await.clone();
         if let Some(drv) = c {
-            return drv.put_file(parent_id, file_path, file_name, on_progress).await;
+            return drv
+                .put_file(parent_id, file_path, file_name, digest, on_progress)
+                .await;
         }
         Err(DriverError::NotConfigured("no 115 credentials"))
     }
@@ -343,7 +353,9 @@ impl UnifiedDriver {
             }
         };
         let ttl = *self.link_ttl.read().await;
-        self.link_cache.put(pick_code, client_ua, link.clone(), ttl).await;
+        self.link_cache
+            .put(pick_code, client_ua, link.clone(), ttl)
+            .await;
         Ok(link)
     }
 

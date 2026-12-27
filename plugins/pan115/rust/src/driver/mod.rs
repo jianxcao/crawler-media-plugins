@@ -1,6 +1,7 @@
 //! Unified 115 cloud drivers (Cookie + Open API + pure Rust OSS uploader).
 
 pub mod cookie;
+mod listing;
 pub mod open_api;
 pub mod open_api_auth;
 pub mod open_api_fast;
@@ -118,7 +119,10 @@ pub fn json_val_to_string(v: &serde_json::Value) -> String {
 /// Convert JSON string-or-number fields into `i64`.
 pub fn json_val_to_i64(v: &serde_json::Value) -> i64 {
     match v {
-        serde_json::Value::Number(n) => n.as_i64().or_else(|| n.as_f64().map(|f| f as i64)).unwrap_or(0),
+        serde_json::Value::Number(n) => n
+            .as_i64()
+            .or_else(|| n.as_f64().map(|f| f as i64))
+            .unwrap_or(0),
         serde_json::Value::String(s) => s.trim().parse::<i64>().unwrap_or(0),
         serde_json::Value::Bool(true) => 1,
         _ => 0,
@@ -138,11 +142,15 @@ pub fn json_state_ok(v: &serde_json::Value) -> bool {
     }
 }
 
-/// Compute SHA-1 hex digest of a local file + first `pre_bytes` prefix (when `pre_bytes > 0`).
-pub async fn hash_file_sha1(
-    path: &std::path::Path,
-    pre_bytes: usize,
-) -> Result<(u64, String, String), DriverError> {
+/// Persist the same digest that the upload protocol uses. No second full read is
+/// needed on the normal upload path.
+pub(crate) struct UploadDigest {
+    pub file_size: u64,
+    pub sha1_upper: String,
+    pub pre_hash: String,
+}
+
+pub(crate) async fn hash_file_sha1(path: &std::path::Path) -> Result<UploadDigest, DriverError> {
     use sha1::{Digest, Sha1};
     use tokio::io::AsyncReadExt;
 
@@ -150,13 +158,15 @@ pub async fn hash_file_sha1(
     let size = file.metadata().await?.len();
     let mut full = Sha1::new();
     let mut pre = Sha1::new();
-    let mut pre_rem = pre_bytes;
+    let mut pre_rem = 128 * 1024;
+    let mut read = 0_u64;
     let mut buf = vec![0u8; 256 * 1024];
     loop {
         let n = file.read(&mut buf).await?;
         if n == 0 {
             break;
         }
+        read += n as u64;
         full.update(&buf[..n]);
         if pre_rem > 0 {
             let take = n.min(pre_rem);
@@ -166,7 +176,14 @@ pub async fn hash_file_sha1(
     }
     let full_hex = hex::encode_upper(full.finalize());
     let pre_hex = hex::encode_upper(pre.finalize());
-    Ok((size, full_hex, pre_hex))
+    if size != read {
+        return Err(DriverError::Protocol("文件在读取过程中变化".into()));
+    }
+    Ok(UploadDigest {
+        file_size: size,
+        sha1_upper: full_hex,
+        pre_hash: pre_hex,
+    })
 }
 
 /// Compute uppercase SHA-1 hex digest of an inclusive byte range `[start, end]`.

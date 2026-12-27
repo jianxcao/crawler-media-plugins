@@ -6,7 +6,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 
-use super::admin::{ApiResult, LimitQuery, default_zero, err_json};
+use super::admin::{ApiResult, LimitQuery, default_zero, err_json, storage_error};
 use crate::workers::AppState;
 use crate::workers::checkin::run_checkin_once;
 use crate::workers::life_events::run_life_events_poll;
@@ -65,7 +65,10 @@ async fn share_save(State(state): State<AppState>, Json(req): Json<ShareSaveReq>
         .save_share(&req.target_cid, &req.share_url, &req.file_ids)
         .await
         .map_err(|e| err_json(StatusCode::BAD_GATEWAY, e))?;
-    state.dir_cache.mark_dir_dirty(&state.catalog_db, &req.target_cid);
+    state
+        .dir_cache
+        .mark_dir_dirty(&state.catalog_db, &req.target_cid)
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(Json(serde_json::json!({ "ok": true, "saved": saved })))
 }
 
@@ -88,7 +91,10 @@ async fn offline_add(State(state): State<AppState>, Json(req): Json<OfflineAddRe
 async fn checkin_status(State(state): State<AppState>) -> ApiResult {
     let caps = state.driver.capabilities().await;
     let cfg = state.config.read().await.checkin.clone();
-    let history = state.state_db.list_checkin_history(10).unwrap_or_default();
+    let history = state
+        .state_db
+        .list_checkin_history(10)
+        .map_err(storage_error)?;
     Ok(Json(serde_json::json!({
         "supported": caps.can_checkin,
         "note": caps.checkin_note,
@@ -116,7 +122,7 @@ async fn checkin_history(State(state): State<AppState>, Query(q): Query<LimitQue
 async fn life_events_status(State(state): State<AppState>) -> ApiResult {
     let caps = state.driver.capabilities().await;
     let cfg = state.config.read().await.life_events.clone();
-    let (cursor, last_poll_at) = state.state_db.life_event_cursor().unwrap_or((0, 0));
+    let (cursor, last_poll_at) = state.state_db.life_event_cursor().map_err(storage_error)?;
     Ok(Json(serde_json::json!({
         "supported": caps.can_life_events,
         "note": caps.life_events_note,
@@ -194,7 +200,9 @@ async fn plugin_logs_clear(State(state): State<AppState>) -> ApiResult {
 }
 
 async fn plugin_logs_level_get(State(state): State<AppState>) -> ApiResult {
-    Ok(Json(serde_json::json!({ "level": state.log_level.current() })))
+    Ok(Json(
+        serde_json::json!({ "level": state.log_level.current() }),
+    ))
 }
 
 #[derive(Deserialize)]

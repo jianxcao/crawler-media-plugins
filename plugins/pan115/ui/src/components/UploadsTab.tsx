@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { PluginHostSDK } from "@crawler-media/plugin-ui-sdk";
 
 import { type UploadJobRecord, fetchUploads, formatBytes, formatTs } from "../api";
+import { describeUpload } from "../uploadStatus";
 import { RefreshIcon, UploadIcon } from "../icons";
 
 interface UploadsTabProps {
@@ -35,7 +36,7 @@ export function UploadsTab({ host }: UploadsTabProps) {
             上传队列
           </h3>
           <p className="cm-p115-panel__desc">
-            收到宿主 transfer.completed 后按自动上传规则入队，支持秒传探测与原位替换 .strm。
+            进度仅表示上传进度。宿主确认后才显示已替换。手动上传保留本地文件。
           </p>
         </div>
         <button
@@ -75,7 +76,14 @@ export function UploadsTab({ host }: UploadsTabProps) {
                 <tr key={job.id}>
                   <td>
                     <div className="cm-p115-mono">{job.relative_path || job.local_path}</div>
-                    <div className="cm-p115-faint cm-p115-mono">目标：{job.target_dir}</div>
+                    <div className="cm-p115-faint cm-p115-mono">目标 {job.target_dir}</div>
+                    {job.status === "needs_review" && (
+                      <div className="cm-p115-mono cm-p115-muted">
+                        请在云端核对 {job.cloud_name}（父目录 ID {job.cloud_parent_id}）
+                        {job.cloud_file_id && `，文件 ID ${job.cloud_file_id}`}
+                        {job.content_sha1 && <div>SHA-1 {job.content_sha1}</div>}
+                      </div>
+                    )}
                     {job.error ? (
                       <div style={{ color: "var(--danger)", fontSize: 11 }}>{job.error}</div>
                     ) : null}
@@ -86,7 +94,7 @@ export function UploadsTab({ host }: UploadsTabProps) {
                       <div className="cm-p115-progress">
                         <div
                           className="cm-p115-progress__bar"
-                          data-tone={job.status === "completed" ? "ok" : "info"}
+                          data-tone={describeUpload(job.status).tone}
                           style={{ width: `${Math.max(0, Math.min(100, job.progress_pct))}%` }}
                         />
                       </div>
@@ -97,15 +105,9 @@ export function UploadsTab({ host }: UploadsTabProps) {
                     <div className="cm-p115-row" style={{ gap: 4 }}>
                       <span
                         className="cm-p115-pill"
-                        data-tone={
-                          job.status === "completed"
-                            ? "ok"
-                            : job.status === "failed"
-                              ? "danger"
-                              : "info"
-                        }
+                        data-tone={describeUpload(job.status).tone}
                       >
-                        {job.status}
+                        {describeUpload(job.status).text}
                       </span>
                       {job.rapid_hit ? (
                         <span className="cm-p115-pill" data-tone="ok">

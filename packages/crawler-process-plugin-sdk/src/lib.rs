@@ -11,12 +11,14 @@ pub mod extractors;
 pub mod protocol;
 pub mod server;
 
-pub use actions::{ActionHub, ActionStore, MemoryActionStore};
+pub use actions::{
+    ActionHub, ActionStore, ActionStoreError, EnqueueOutcome, MemoryActionStore, PendingActionsPage,
+};
 pub use env::{LibraryRootEntry, LibraryRoots, ListenTarget, PluginRuntimeEnv, SdkEnvError};
 pub use extractors::HostIdentity;
 pub use protocol::{
     ActionAckOutcome, ActionAckRequest, HealthResponse, HealthStatus, HostEvent,
     HostLibrariesUpdatedEvent, LibraryRefreshAction, PendingActionsResponse, PluginAction,
-    ReplaceWithStrmAction, TransferCompletedEvent,
+    ReplaceWithStrmAction, TransferCompletedEvent, validate_action_id,
 };
 pub use server::{SdkServerError, serve, serve_with_shutdown};

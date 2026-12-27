@@ -48,10 +48,22 @@ async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
     })
 }
 
-async fn handle_event(State(state): State<AppState>, Json(event): Json<HostEvent>) -> impl IntoResponse {
+async fn handle_event(
+    State(state): State<AppState>,
+    Json(event): Json<HostEvent>,
+) -> impl IntoResponse {
     match event {
         HostEvent::TransferCompleted(ev) => {
-            let queued_job = handle_transfer_completed(state, ev).await;
+            let queued_job = match handle_transfer_completed(state, ev).await {
+                Ok(id) => id,
+                Err(error) => {
+                    tracing::error!(%error,"持久化整理事件失败，等待宿主重投");
+                    return (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        Json(serde_json::json!({"accepted":false})),
+                    );
+                }
+            };
             (
                 StatusCode::ACCEPTED,
                 Json(serde_json::json!({

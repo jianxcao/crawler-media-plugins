@@ -2,7 +2,14 @@
 
 extern crate alloc;
 
+#[cfg(target_arch = "wasm32")]
+mod collect;
+#[path = "../../../../packages/wasm-kv/mod.rs"]
+pub mod kv_update;
 pub mod logic;
+#[cfg(test)]
+mod update_tests;
+pub mod updates;
 
 #[cfg(target_arch = "wasm32")]
 #[global_allocator]
@@ -81,20 +88,21 @@ pub unsafe extern "C" fn cabi_realloc(
 #[cfg(target_arch = "wasm32")]
 mod guest {
     use alloc::{
-        collections::BTreeMap,
         format,
         string::{String, ToString},
         vec::Vec,
     };
 
+    use crate::kv_update::{Host, read};
     use crate::logic::{
-        EpRow, KV_REMINDER_STATE, KV_SCHEDULE_CACHE, ReminderState, ScheduleCache, SubRow,
-        TaskPayload, build_movie_notification_batches, build_tv_notification_batches,
-        collect_schedule, local_date_and_hour, parse_config, should_refresh_and_notify,
+        KV_REMINDER_STATE, KV_SCHEDULE_CACHE, ReminderState, ScheduleCache, TaskPayload,
+        build_movie_notification_batches, build_tv_notification_batches, local_date_and_hour,
+        parse_config, should_refresh_and_notify,
     };
+    use crate::updates;
 
     #[allow(dead_code)]
-    mod wit_bindings {
+    pub(crate) mod wit_bindings {
         wit_bindgen::generate!({
             path: "wit",
             world: "crawler:plugin/task-plugin@1.0.0",
@@ -103,8 +111,8 @@ mod guest {
     }
 
     use wit_bindings::crawler::plugin::{
-        catalog, clock, commands, config, kv, log, subscribe,
-        types::{ApiError, Command, CommandRequest, ErrorCode, Message, PageRequest, TaskInput, TaskOutcome},
+        clock, commands, config, log,
+        types::{ApiError, Command, CommandRequest, ErrorCode, Message, TaskInput, TaskOutcome},
     };
     use wit_bindings::exports::crawler::plugin::{
         lifecycle::{Guest as LifecycleGuest, HealthState},
@@ -112,51 +120,6 @@ mod guest {
     };
 
     struct SubscribeReminderTask;
-
-    fn kv_get_json<T: serde::de::DeserializeOwned>(key: &str) -> Option<(T, String)> {
-        let entry = kv::get(key).ok().flatten()?;
-        let val = serde_json::from_slice(&entry.value).ok()?;
-        Some((val, entry.etag))
-    }
-
-    fn kv_put_json<T: serde::Serialize>(key: &str, value: &T, if_match: Option<&str>) {
-        if let Ok(bytes) = serde_json::to_vec(value) {
-            if let Err(err) = kv::put(key, &bytes, if_match) {
-                let _ = log::write(
-                    log::Level::Warn,
-                    "subscribe-reminder kv put failed",
-                    &[("key".to_string(), key.to_string()), ("error".to_string(), err.message)],
-                );
-            }
-        }
-    }
-
-    fn list_all_subscribes() -> Result<Vec<SubRow>, ApiError> {
-        let mut cursor: Option<String> = None;
-        let mut out = Vec::new();
-        for _ in 0..50 {
-            let page = subscribe::list_details(&PageRequest { cursor, limit: 100 })?;
-            for item in page.items {
-                out.push(SubRow {
-                    id: item.id,
-                    media_id: item.media_id,
-                    title: item.title,
-                    kind: item.kind,
-                    year: item.year,
-                    tmdb_id: item.tmdb_id,
-                    season: item.season,
-                    episode_from: item.episode_from,
-                    episode_to: item.episode_to,
-                    tracking_state: item.tracking_state,
-                });
-            }
-            match page.next_cursor {
-                Some(next) if !next.is_empty() => cursor = Some(next),
-                _ => break,
-            }
-        }
-        Ok(out)
-    }
 
     fn submit_batches(
         today: &str,
@@ -219,20 +182,21 @@ mod guest {
                 .map(|v| v.validated_json)
                 .unwrap_or_else(|_| "{}".to_string());
             let cfg = parse_config(&cfg_raw);
-            let payload: TaskPayload = serde_json::from_str(&input.validated_input).unwrap_or_default();
+            let payload: TaskPayload =
+                serde_json::from_str(&input.validated_input).unwrap_or_default();
             let now_ms = clock::now();
             let (today, local_hour) = local_date_and_hour(now_ms, cfg.timezone_offset_minutes);
 
-            let cache_pair: Option<(ScheduleCache, String)> = kv_get_json(KV_SCHEDULE_CACHE);
-            let state_pair: Option<(ReminderState, String)> = kv_get_json(KV_REMINDER_STATE);
+            let cached = read::<ScheduleCache, _>(&Host, KV_SCHEDULE_CACHE)?;
+            let reminder = read::<ReminderState, _>(&Host, KV_REMINDER_STATE)?;
             let (do_refresh, do_notify) = should_refresh_and_notify(
                 &cfg,
                 &payload,
                 &today,
                 local_hour,
                 now_ms,
-                cache_pair.as_ref().map(|(c, _)| c),
-                state_pair.as_ref().map(|(s, _)| s),
+                cached.as_ref(),
+                reminder.as_ref(),
             );
             if !do_refresh && !do_notify {
                 return Ok(TaskOutcome {
@@ -243,93 +207,32 @@ mod guest {
                 });
             }
 
-            let subs = list_all_subscribes()?;
-            let mut episodes_map: BTreeMap<(String, u32), Vec<EpRow>> = BTreeMap::new();
-            let mut releases_map: BTreeMap<String, Option<String>> = BTreeMap::new();
-            let mut error_count = 0usize;
-
-            for sub in &subs {
-                if !cfg.include_paused && sub.tracking_state != "active" {
-                    continue;
-                }
-                let Some(tmdb_id) = sub.tmdb_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
-                    continue;
-                };
-                if sub.kind == "tv" && cfg.subtypes.iter().any(|s| s == "tv") {
-                    if let Some(season) = sub.season {
-                        let key = (tmdb_id.to_string(), season);
-                        if !episodes_map.contains_key(&key) {
-                            match catalog::season_episodes(tmdb_id, season) {
-                                Ok(eps) => {
-                                    episodes_map.insert(
-                                        key,
-                                        eps.into_iter()
-                                            .map(|e| EpRow {
-                                                episode_number: e.episode_number,
-                                                air_date: e.air_date,
-                                                name: e.name,
-                                            })
-                                            .collect(),
-                                    );
-                                }
-                                Err(err) => {
-                                    error_count += 1;
-                                    let _ = log::write(
-                                        log::Level::Warn,
-                                        "catalog season_episodes failed",
-                                        &[("tmdb_id".to_string(), tmdb_id.to_string()), ("error".to_string(), err.message)],
-                                    );
-                                }
-                            }
-                        }
-                    }
-                } else if sub.kind == "movie" && cfg.subtypes.iter().any(|s| s == "movie") {
-                    if !releases_map.contains_key(tmdb_id) {
-                        match catalog::movie_release(tmdb_id) {
-                            Ok(rel) => {
-                                releases_map.insert(tmdb_id.to_string(), rel);
-                            }
-                            Err(err) => {
-                                error_count += 1;
-                                let _ = log::write(
-                                    log::Level::Warn,
-                                    "catalog movie_release failed",
-                                    &[("tmdb_id".to_string(), tmdb_id.to_string()), ("error".to_string(), err.message)],
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-
-            let cache = collect_schedule(&today, now_ms, &cfg, &subs, &episodes_map, &releases_map, error_count);
-            kv_put_json(KV_SCHEDULE_CACHE, &cache, cache_pair.as_ref().map(|(_, e)| e.as_str()));
-
+            let cache = crate::collect::schedule(&cfg, &today, now_ms)?;
+            let error_count = cache.error_count;
+            let cache = updates::save_cache(&Host, &cache)?;
             let mut op_ids = Vec::new();
-            let mut last_notified_date = state_pair.as_ref().and_then(|(s, _)| s.last_notified_date.clone());
-            let mut last_notify_count = state_pair.as_ref().map_or(0, |(s, _)| s.last_notify_count);
-            if do_notify {
+            let mut notification = None;
+            if do_notify && cache.today == today {
                 let tv_batches = build_tv_notification_batches(&cache.today_tv);
                 let movie_batches = build_movie_notification_batches(&cache.today_movie);
                 let total_batches = tv_batches.len() + movie_batches.len();
-                let tag = if payload.force { format!("force-{}", input.job_id) } else { "daily".to_string() };
+                let tag = if payload.force {
+                    format!("force-{}", input.job_id)
+                } else {
+                    "daily".to_string()
+                };
                 submit_batches(&today, "tv", tv_batches, &tag, &mut op_ids);
                 submit_batches(&today, "movie", movie_batches, &tag, &mut op_ids);
                 // Only mark today notified when either there was nothing to send (non-force)
                 // or at least one notification batch submitted successfully.
                 if (total_batches == 0 && !payload.force) || !op_ids.is_empty() {
-                    last_notified_date = Some(today.clone());
-                    last_notify_count = cache.today_tv.len() + cache.today_movie.len();
+                    notification = Some((
+                        today.as_str(),
+                        cache.today_tv.len() + cache.today_movie.len(),
+                    ));
                 }
             }
-            let new_state = ReminderState {
-                last_notified_date,
-                last_notify_count,
-                last_run_ms: now_ms,
-                last_error_count: error_count,
-            };
-            kv_put_json(KV_REMINDER_STATE, &new_state, state_pair.as_ref().map(|(_, e)| e.as_str()));
-
+            updates::save_reminder(&Host, now_ms, error_count, notification)?;
             let summary = serde_json::json!({
                 "today": today,
                 "today_tv": cache.today_tv.len(),

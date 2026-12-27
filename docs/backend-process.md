@@ -157,13 +157,17 @@ async fn main() {
 完整类型定义见 [`packages/crawler-process-plugin-sdk/src/protocol.rs`](../packages/crawler-process-plugin-sdk/src/protocol.rs)：
 
 - **宿主推送事件（`POST /events`）**：按 `event_kind` 标签区分，插件必须按 `event_id` 幂等去重并尽快返回 `200`/`202`：
-  - `transfer.completed`：含 `library_id`、`root_id`、`media_id`、`relative_path`、`local_path`、`file_count`、`total_bytes`、`is_strm`（`is_strm == true` 时上传插件应直接跳过避免循环触发）。
+  - `transfer.completed` 包含 `library_id`、`root_id`、`file_id`、`file_revision`、`source_version`、`media_id`、`relative_path`、`local_path`、`file_count`、`total_bytes`、`is_strm`（`is_strm == true` 时上传插件应直接跳过避免循环触发）。
   - `host.libraries.updated`：宿主媒体库或其根路径变更时主动推送最新 `library_roots`。
 - **插件出站动作（`ActionHub`）**：无需回调宿主；将动作持久化并入队后，SDK 自动暴露 `GET /actions/pending`、`GET /actions/stream`（SSE）与 `POST /actions/{action_id}/ack`：
-  - `replace_with_strm`（需 `command:library.replace-with-strm`）：含 `library_id`、`root_id`、`relative_path`、`strm_url`、`delete_local`、`expected_size_bytes`（可选，防覆盖竞态）。宿主原地把本地文件替换为 `.strm` 并保持单条媒体整理记录与续播进度。
+  - `replace_with_strm`（需 `command:library.replace-with-strm`）：含 `library_id`、`root_id`、`file_id`、`file_revision`、`source_version`、`relative_path`、`strm_url`、`delete_local`、`expected_size_bytes`（可选，防覆盖竞态）。宿主原地把本地文件替换为 `.strm` 并保持单条媒体整理记录与续播进度。
   - `library_refresh`（需 `command:library.refresh`）：含 `library_id`、`root_id`、`relative_paths`，触发指定媒体库增量扫描。
 - **Ack 回执（`ActionAckOutcome`）**：宿主按 `(plugin_id, action_id)` 在 `plugin_action_receipts` 中保证幂等，并回传 `applied`、`duplicate` 或 `rejected`（及可选 `detail`）。
-- **持久化 `ActionStore` 与优雅停机**：生产插件必须实现 `ActionStore` trait（`push` / `pending` / `ack`）对接插件自己的 SQLite 表，并通过 `ActionHub::new(Arc::new(sqlite_store))` 构造；服务入口使用 `serve`（内置监听 `SIGTERM`/`SIGINT`）或 `serve_with_shutdown` 完成在途任务收尾并清理 `.sock` 文件。
+- **持久化 `ActionStore` 与优雅停机**：生产插件必须实现 `ActionStore` trait（`try_push` / `pending_page` / `ack`）对接插件自己的 SQLite 表，并通过 `ActionHub::new(Arc::new(sqlite_store))` 构造；服务入口使用 `serve`（内置监听 `SIGTERM`/`SIGINT`）或 `serve_with_shutdown` 完成在途任务收尾并清理 `.sock` 文件。
+
+由事件生成替换动作时，必须原样携带宿主文件 ID、修订号、源版本和根 ID。云端文件 ID 单独保管。生产插件应先持久化再返回成功，失败时让宿主重投。`ActionHub::try_enqueue` 只对新插入的动作发出 SSE。若动作和业务结果已在同一事务写入，提交成功后使用 `publish_committed`。同一 ID 不能更换载荷。
+
+`GET /actions/pending` 接受 `limit`（默认 50，限制在 1 到 200）和可选的不透明 `cursor`，返回 `items` 和 `next_cursor`。按上一页返回的值继续读取，末页没有下一游标。无效游标返回 400，未知动作回执返回 404，相同结果和详情重放返回 200，冲突返回 409，存储不可用返回 503。断线后以持久待办为准。具体恢复边界见 [pan115 数据与恢复](../plugins/pan115/README.md)。
 
 ---
 

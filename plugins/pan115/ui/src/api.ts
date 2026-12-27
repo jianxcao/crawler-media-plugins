@@ -1,3 +1,4 @@
+import type { QueueStats, UploadStatus } from "./uploadStatus";
 import type { Json, PluginHostSDK } from "@crawler-media/plugin-ui-sdk";
 
 export type PlayMode = "redirect" | "proxy";
@@ -156,6 +157,7 @@ export interface OverviewResponse {
   stats: {
     catalog_entries: number;
     pending_actions: number;
+    queue_stats: QueueStats;
     recent_uploads: number;
     last_checkin: CheckInRecord | null;
     life_event_cursor: number;
@@ -207,10 +209,16 @@ export interface UploadJobRecord {
   event_id: string;
   library_id: string;
   root_id: string;
+  file_id: string | null;
+  file_revision: number | null;
+  source_version: string | null;
+  cloud_parent_id: string;
+  cloud_name: string;
+  content_sha1: string;
   relative_path: string;
   local_path: string;
   target_dir: string;
-  status: string;
+  status: UploadStatus;
   progress_pct: number;
   size_bytes: number;
   cloud_file_id: string;

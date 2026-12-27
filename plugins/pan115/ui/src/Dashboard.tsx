@@ -12,6 +12,7 @@ import {
 } from "./api";
 import { CloudIcon, RefreshIcon } from "./icons";
 import { formatTs } from "./api";
+import { queueSummary } from "./uploadStatus";
 
 export default function Pan115Dashboard({ host }: PluginSurfaceProps) {
   const [data, setData] = useState<OverviewResponse | null>(null);
@@ -39,6 +40,7 @@ export default function Pan115Dashboard({ host }: PluginSurfaceProps) {
     void load();
   }, [load]);
 
+  const queue = data ? queueSummary(data.stats.queue_stats) : "";
   const hasCookie = Boolean(data?.capabilities.has_cookie);
   const hasOpen = Boolean(data?.capabilities.has_open_api);
   const spacePct =
@@ -140,14 +142,14 @@ export default function Pan115Dashboard({ host }: PluginSurfaceProps) {
 
           <div className="cm-p115-kpi">
             <div className="cm-p115-kpi__label">
-              {data.runtime_mode === "host" && data.stats.pending_actions > 0
-                ? "事件游标 / 待确认"
+              {queue
+                ? "生活事件与上传队列"
                 : "生活事件游标"}
             </div>
             <div className="cm-p115-kpi__value">#{data.stats.life_event_cursor}</div>
             <div className="cm-p115-kpi__hint">
-              {data.runtime_mode === "host" && data.stats.pending_actions > 0
-                ? `待确认动作 ${data.stats.pending_actions}`
+              {queue
+                ? queue
                 : data.stats.life_event_last_poll_at > 0
                   ? `上次轮询 ${formatTs(data.stats.life_event_last_poll_at)}`
                   : "尚未轮询"}

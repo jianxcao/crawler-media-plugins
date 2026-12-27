@@ -1,6 +1,8 @@
 //! Admin API routes proxied by the host under `/api/v1/plugins/cm.pan115/endpoints/admin/*`.
 
-use std::collections::HashSet;
+mod cloud;
+
+use cloud::{cloud_delete, cloud_move, cloud_rename};
 use std::convert::Infallible;
 use std::time::Duration;
 
@@ -9,7 +11,6 @@ use axum::http::StatusCode;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use crawler_process_plugin_sdk::{LibraryRefreshAction, PluginAction};
 use futures_util::Stream;
 use serde::Deserialize;
 use tokio_stream::StreamExt;
@@ -19,7 +20,6 @@ use crate::config::{
     CheckInConfig, LibraryUploadRule, LifeEventsConfig, PlayMode, StrmMappingRule,
 };
 use crate::workers::bulk_strm::{BulkStrmRequest, spawn_bulk_strm, spawn_strm_mapping};
-use crate::workers::life_events::remove_local_strm_for_cloud;
 use crate::workers::upload::{ManualUploadRequest, enqueue_manual_upload};
 use crate::workers::{AppState, build_strm_url, now_ms};
 
@@ -37,7 +37,10 @@ pub fn router(state: AppState) -> Router {
         .route("/admin/cloud/delete", post(cloud_delete))
         .route("/admin/cloud/space", get(cloud_space))
         .route("/admin/cloud/refresh-cache", post(cloud_refresh_cache))
-        .route("/admin/cloud/cache/invalidate", post(cloud_cache_invalidate))
+        .route(
+            "/admin/cloud/cache/invalidate",
+            post(cloud_cache_invalidate),
+        )
         .route("/admin/uploads", get(list_uploads).post(create_upload))
         .route("/admin/uploads/stream", get(stream_uploads))
         .route("/admin/strm/tasks", get(list_strm_tasks))
@@ -48,8 +51,21 @@ pub fn router(state: AppState) -> Router {
 
 pub(super) type ApiResult = Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)>;
 
-pub(super) fn err_json(status: StatusCode, msg: impl ToString) -> (StatusCode, Json<serde_json::Value>) {
-    (status, Json(serde_json::json!({ "error": msg.to_string() })))
+pub(super) fn err_json(
+    status: StatusCode,
+    msg: impl ToString,
+) -> (StatusCode, Json<serde_json::Value>) {
+    (
+        status,
+        Json(serde_json::json!({ "error": msg.to_string() })),
+    )
+}
+
+pub(super) fn storage_error(
+    error: crate::store::StoreError,
+) -> (StatusCode, Json<serde_json::Value>) {
+    tracing::error!(%error, "读取插件数据库失败");
+    err_json(StatusCode::SERVICE_UNAVAILABLE, "暂时无法读取插件数据")
 }
 
 async fn overview(State(state): State<AppState>) -> ApiResult {
@@ -57,11 +73,18 @@ async fn overview(State(state): State<AppState>) -> ApiResult {
     let cfg = state.config.read().await.public_summary();
     let library_roots = state.library_roots.read().await.clone();
     let writable_dirs = state.allowed_writable_dirs();
-    let catalog_count = state.catalog_db.count_entries().unwrap_or(0);
-    let pending_actions = state.action_hub.pending(200).len();
-    let uploads = state.state_db.list_upload_jobs(10).unwrap_or_default();
-    let checkins = state.state_db.list_checkin_history(1).unwrap_or_default();
-    let (last_event_id, last_poll_at) = state.state_db.life_event_cursor().unwrap_or((0, 0));
+    let catalog_count = state.catalog_db.count_entries().map_err(storage_error)?;
+    let queue_stats = state.state_db.queue_stats(now_ms()).map_err(|error| {
+        tracing::error!(%error, "读取动作队列统计失败");
+        err_json(StatusCode::SERVICE_UNAVAILABLE, "暂时无法读取动作队列统计")
+    })?;
+    let uploads = state.state_db.list_upload_jobs(10).map_err(storage_error)?;
+    let checkins = state
+        .state_db
+        .list_checkin_history(1)
+        .map_err(storage_error)?;
+    let (last_event_id, last_poll_at) =
+        state.state_db.life_event_cursor().map_err(storage_error)?;
 
     Ok(Json(serde_json::json!({
         "version": state.env.version,
@@ -74,7 +97,8 @@ async fn overview(State(state): State<AppState>) -> ApiResult {
         "writable_dirs": writable_dirs,
         "stats": {
             "catalog_entries": catalog_count,
-            "pending_actions": pending_actions,
+            "pending_actions": queue_stats.pending_actions,
+            "queue_stats": queue_stats,
             "recent_uploads": uploads.len(),
             "last_checkin": checkins.first(),
             "life_event_cursor": last_event_id,
@@ -220,8 +244,7 @@ async fn cloud_list(State(state): State<AppState>, Query(q): Query<CloudListQuer
         let synced_at = state
             .catalog_db
             .get_dir_sync_state(&q.cid)
-            .ok()
-            .flatten()
+            .map_err(storage_error)?
             .map(|s| s.synced_at)
             .unwrap_or(0);
         return Ok(Json(serde_json::json!({
@@ -234,7 +257,14 @@ async fn cloud_list(State(state): State<AppState>, Query(q): Query<CloudListQuer
     let ttl = state.config.read().await.strm.dir_cache_ttl_secs;
     let listing = state
         .dir_cache
-        .list_dir(&state.driver, &state.catalog_db, &q.cid, &q.parent_path, force, ttl)
+        .list_dir(
+            &state.driver,
+            &state.catalog_db,
+            &q.cid,
+            &q.parent_path,
+            force,
+            ttl,
+        )
         .await
         .map_err(|e| err_json(StatusCode::BAD_GATEWAY, e))?;
     Ok(Json(serde_json::json!({
@@ -252,7 +282,10 @@ struct CloudSearchQuery {
     limit: Option<usize>,
 }
 
-async fn cloud_search(State(state): State<AppState>, Query(q): Query<CloudSearchQuery>) -> ApiResult {
+async fn cloud_search(
+    State(state): State<AppState>,
+    Query(q): Query<CloudSearchQuery>,
+) -> ApiResult {
     let items = state
         .catalog_db
         .search_entries(&q.q, q.limit.unwrap_or(100))
@@ -303,9 +336,15 @@ async fn cloud_mkdir(State(state): State<AppState>, Json(req): Json<MkdirReq>) -
     }
     .map_err(|e| err_json(StatusCode::BAD_GATEWAY, e))?;
     if parent_cid.is_empty() || parent_cid == "0" {
-        state.dir_cache.invalidate_all(&state.catalog_db);
+        state
+            .dir_cache
+            .invalidate_all(&state.catalog_db)
+            .map_err(cloud::local_error)?;
     } else {
-        state.dir_cache.mark_dir_dirty(&state.catalog_db, parent_cid);
+        state
+            .dir_cache
+            .mark_dir_dirty(&state.catalog_db, parent_cid)
+            .map_err(cloud::local_error)?;
     }
     Ok(Json(serde_json::json!({ "ok": true, "cid": cid })))
 }
@@ -316,45 +355,12 @@ struct RenameReq {
     new_name: String,
 }
 
-async fn cloud_rename(State(state): State<AppState>, Json(req): Json<RenameReq>) -> ApiResult {
-    state
-        .driver
-        .rename(&req.file_id, &req.new_name)
-        .await
-        .map_err(|e| err_json(StatusCode::BAD_GATEWAY, e))?;
-    if let Ok(Some(pid)) = state
-        .catalog_db
-        .update_entry_name(&req.file_id, &req.new_name, now_ms())
-    {
-        state.dir_cache.mark_dir_dirty(&state.catalog_db, &pid);
-    }
-    Ok(Json(serde_json::json!({ "ok": true })))
-}
-
 #[derive(Deserialize)]
 struct MoveReq {
     file_ids: Vec<String>,
     to_cid: String,
     #[serde(default)]
     from_cid: String,
-}
-
-async fn cloud_move(State(state): State<AppState>, Json(req): Json<MoveReq>) -> ApiResult {
-    state
-        .driver
-        .move_files(&req.to_cid, &req.file_ids)
-        .await
-        .map_err(|e| err_json(StatusCode::BAD_GATEWAY, e))?;
-    for id in &req.file_ids {
-        let _ = state.catalog_db.delete_by_id(id);
-    }
-    if req.from_cid.trim().is_empty() {
-        state.dir_cache.invalidate_all(&state.catalog_db);
-    } else {
-        state.dir_cache.mark_dir_dirty(&state.catalog_db, &req.from_cid);
-        state.dir_cache.mark_dir_dirty(&state.catalog_db, &req.to_cid);
-    }
-    Ok(Json(serde_json::json!({ "ok": true })))
 }
 
 #[derive(Deserialize)]
@@ -369,7 +375,10 @@ async fn cloud_copy(State(state): State<AppState>, Json(req): Json<CopyReq>) -> 
         .copy_files(&req.to_cid, &req.file_ids)
         .await
         .map_err(|e| err_json(StatusCode::BAD_GATEWAY, e))?;
-    state.dir_cache.mark_dir_dirty(&state.catalog_db, &req.to_cid);
+    state
+        .dir_cache
+        .mark_dir_dirty(&state.catalog_db, &req.to_cid)
+        .map_err(cloud::local_error)?;
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
@@ -378,74 +387,6 @@ struct DeleteReq {
     file_ids: Vec<String>,
     #[serde(default)]
     parent_cid: String,
-}
-
-async fn cloud_delete(State(state): State<AppState>, Json(req): Json<DeleteReq>) -> ApiResult {
-    let mut paths_to_clean = Vec::new();
-    let mut ids_to_delete = Vec::new();
-    for id in &req.file_ids {
-        ids_to_delete.push(id.clone());
-        if let Ok(Some(entry)) = state.catalog_db.get_by_id(id) {
-            if entry.is_dir {
-                if let Ok(children) = state.catalog_db.list_under_prefix(&entry.path) {
-                    for child in children {
-                        ids_to_delete.push(child.file_id);
-                        if !child.is_dir {
-                            paths_to_clean.push(child.path);
-                        }
-                    }
-                }
-            } else {
-                paths_to_clean.push(entry.path);
-            }
-        }
-    }
-
-    state
-        .driver
-        .delete(&req.file_ids)
-        .await
-        .map_err(|e| err_json(StatusCode::BAD_GATEWAY, e))?;
-    for id in &ids_to_delete {
-        let _ = state.catalog_db.delete_by_id(id);
-    }
-    if !req.parent_cid.trim().is_empty() {
-        state.dir_cache.mark_dir_dirty(&state.catalog_db, &req.parent_cid);
-    }
-
-    if !paths_to_clean.is_empty() {
-        let cfg = state.config.read().await.clone();
-        let roots = state.library_roots.read().await.clone();
-        let allowed = state.allowed_writable_dirs();
-        let media_exts: HashSet<String> = cfg
-            .strm
-            .media_exts
-            .iter()
-            .map(|s| s.trim_start_matches('.').to_ascii_lowercase())
-            .collect();
-        let mut removed = Vec::new();
-        let mut seen = HashSet::new();
-        for cloud_path in &paths_to_clean {
-            if let Some(p) =
-                remove_local_strm_for_cloud(&cfg, &roots, &allowed, &media_exts, cloud_path).await
-            {
-                let s = p.to_string_lossy().to_string();
-                if seen.insert(s.clone()) {
-                    removed.push(s);
-                }
-            }
-        }
-        if !removed.is_empty() {
-            state.enqueue_action(PluginAction::LibraryRefresh(LibraryRefreshAction {
-                action_id: format!("delete-refresh:{}", uuid::Uuid::new_v4()),
-                library_id: None,
-                root_id: None,
-                relative_paths: Vec::new(),
-                paths: removed,
-            }));
-        }
-    }
-    Ok(Json(serde_json::json!({ "ok": true })))
 }
 
 async fn cloud_space(State(state): State<AppState>) -> ApiResult {
@@ -473,16 +414,21 @@ struct CacheInvalidateReq {
 async fn cloud_cache_invalidate(
     State(state): State<AppState>,
     Json(req): Json<CacheInvalidateReq>,
-) -> Json<serde_json::Value> {
+) -> ApiResult {
     if req.clear_all {
-        let _ = state.catalog_db.clear_all();
-        state.dir_cache.invalidate_all(&state.catalog_db);
+        state.catalog_db.clear_all().map_err(cloud::local_error)?;
     } else if let Some(cid) = req.cid.as_deref().filter(|s| !s.trim().is_empty()) {
-        state.dir_cache.mark_dir_dirty(&state.catalog_db, cid);
+        state
+            .dir_cache
+            .mark_dir_dirty(&state.catalog_db, cid)
+            .map_err(cloud::local_error)?;
     } else {
-        state.dir_cache.invalidate_all(&state.catalog_db);
+        state
+            .dir_cache
+            .invalidate_all(&state.catalog_db)
+            .map_err(cloud::local_error)?;
     }
-    Json(serde_json::json!({ "ok": true }))
+    Ok(Json(serde_json::json!({ "ok": true })))
 }
 
 #[derive(Deserialize)]
@@ -502,9 +448,16 @@ async fn create_upload(
     State(state): State<AppState>,
     Json(req): Json<ManualUploadRequest>,
 ) -> ApiResult {
-    let job = enqueue_manual_upload(state, req)
-        .await
-        .map_err(|e| err_json(StatusCode::BAD_REQUEST, e))?;
+    let job = enqueue_manual_upload(state, req).await.map_err(|e| {
+        let status = match &e {
+            crate::workers::upload::ManualUploadError::InvalidPath => StatusCode::BAD_REQUEST,
+            crate::workers::upload::ManualUploadError::Storage(error) => {
+                tracing::error!(%error, "手动上传任务入队失败");
+                StatusCode::SERVICE_UNAVAILABLE
+            }
+        };
+        err_json(status, e)
+    })?;
     Ok(Json(serde_json::to_value(job).unwrap_or_default()))
 }
 
@@ -585,7 +538,9 @@ mod tests {
     use axum::extract::Form;
     use axum::routing::{get, post};
     use axum::{Json, Router};
-    use crawler_process_plugin_sdk::{ListenTarget, PluginAction, PluginRuntimeEnv};
+    use crawler_process_plugin_sdk::{
+        LibraryRefreshAction, ListenTarget, PluginAction, PluginRuntimeEnv,
+    };
     use tokio::net::TcpListener;
 
     use super::*;
@@ -631,6 +586,14 @@ mod tests {
             )
             .route(
                 "/rb/delete",
+                post(|| async { Json(serde_json::json!({ "state": true })) }),
+            )
+            .route(
+                "/files/batch_rename",
+                post(|| async { Json(serde_json::json!({ "state": true })) }),
+            )
+            .route(
+                "/files/move",
                 post(|| async { Json(serde_json::json!({ "state": true })) }),
             );
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -714,7 +677,8 @@ mod tests {
         let strm_dir = tmp.path().join("strm");
         std::fs::create_dir_all(&strm_dir).unwrap();
         let created = Arc::new(Mutex::new(Vec::new()));
-        let state = setup_admin_test_state(&tmp.path().join("data"), &strm_dir, created.clone()).await;
+        let state =
+            setup_admin_test_state(&tmp.path().join("data"), &strm_dir, created.clone()).await;
 
         let _ = cloud_mkdir(
             State(state.clone()),
@@ -776,8 +740,11 @@ mod tests {
         .await
         .unwrap();
 
-        assert!(!strm_file.exists(), "local .strm must be deleted immediately");
-        let actions = state.action_hub.pending(50);
+        assert!(
+            !strm_file.exists(),
+            "local .strm must be deleted immediately"
+        );
+        let actions = state.action_hub.pending(50).unwrap();
         assert_eq!(actions.len(), 1);
         match &actions[0] {
             PluginAction::LibraryRefresh(a) => {

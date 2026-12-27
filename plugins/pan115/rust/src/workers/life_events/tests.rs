@@ -1,11 +1,13 @@
 mod recovery;
 
 use axum::extract::Query;
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use axum::routing::get;
 use axum::{Json, Router};
-use crawler_process_plugin_sdk::{ListenTarget, PluginRuntimeEnv};
+use crawler_process_plugin_sdk::{ListenTarget, PluginAction, PluginRuntimeEnv};
 use tokio::net::TcpListener;
 
 use super::*;
@@ -30,7 +32,8 @@ async fn setup_mock_state(
                         let limit = query["limit"].parse::<usize>().unwrap();
                         if let Some(list) = response["data"]["list"].as_array() {
                             let more = list.len() > offset + limit;
-                            let page: Vec<_> = list.iter().skip(offset).take(limit).cloned().collect();
+                            let page: Vec<_> =
+                                list.iter().skip(offset).take(limit).cloned().collect();
                             response["data"]["list"] = serde_json::Value::Array(page);
                             if more {
                                 response["data"]["next_page"] = serde_json::json!(1);
@@ -162,7 +165,10 @@ async fn uncached_parent_id_resolved_remotely_writes_strm_and_enqueues_path_refr
         "data": { "next_page": 0, "list": [] }
     })));
     let state = setup_mock_state(&data_dir, &strm_dir, slot.clone()).await;
-    state.state_db.save_life_event_cursor(100, now_ms()).unwrap();
+    state
+        .state_db
+        .save_life_event_cursor(100, now_ms())
+        .unwrap();
 
     *slot.lock().unwrap() = serde_json::json!({
         "state": 1,
@@ -189,7 +195,7 @@ async fn uncached_parent_id_resolved_remotely_writes_strm_and_enqueues_path_refr
         .unwrap()
         .join("disk/media/china/DemoShow/Season 1/DemoShow - S01E01.strm");
     assert!(expected.exists(), "expected {}", expected.display());
-    let actions = state.action_hub.pending(50);
+    let actions = state.action_hub.pending(50).unwrap();
     assert_eq!(actions.len(), 1);
     match &actions[0] {
         PluginAction::LibraryRefresh(a) => {
@@ -220,7 +226,7 @@ async fn uncached_parent_id_resolved_remotely_writes_strm_and_enqueues_path_refr
     let del_summary = run_life_events_poll(&state).await.unwrap();
     assert!(del_summary.triggered_strm_sync);
     assert!(!expected.exists());
-    let actions = state.action_hub.pending(50);
+    let actions = state.action_hub.pending(50).unwrap();
     assert_eq!(actions.len(), 2);
 }
 
@@ -252,7 +258,7 @@ async fn initial_zero_cursor_records_events_without_writing_strm() {
     assert_eq!(summary.inserted, 1);
     assert_eq!(summary.last_event_id, 500);
     assert!(!summary.triggered_strm_sync);
-    assert!(state.action_hub.pending(50).is_empty());
+    assert!(state.action_hub.pending(50).unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -266,7 +272,10 @@ async fn new_folder_with_bogus_zero_parent_id_does_not_poison_path_lookup() {
         "data": { "next_page": 0, "list": [] }
     })));
     let state = setup_mock_state(&data_dir, &strm_dir, slot.clone()).await;
-    state.state_db.save_life_event_cursor(100, now_ms()).unwrap();
+    state
+        .state_db
+        .save_life_event_cursor(100, now_ms())
+        .unwrap();
 
     // Real 115 behavior/detail returns newest-first AND sends parent_id="0" for type 17 NEW_FOLDER.
     *slot.lock().unwrap() = serde_json::json!({
@@ -298,7 +307,10 @@ async fn new_folder_with_bogus_zero_parent_id_does_not_poison_path_lookup() {
 
     let summary = run_life_events_poll(&state).await.unwrap();
     assert_eq!(summary.inserted, 2);
-    assert!(summary.triggered_strm_sync, "copy inside newly created folder must trigger strm sync");
+    assert!(
+        summary.triggered_strm_sync,
+        "copy inside newly created folder must trigger strm sync"
+    );
     let expected = std::fs::canonicalize(&strm_dir)
         .unwrap()
         .join("disk/media/china/DemoShow/Season 1/Season 1 - E02.strm");

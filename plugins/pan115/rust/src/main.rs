@@ -50,6 +50,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     );
 
     let state = AppState::init_with_logging(env.clone(), log_buffer, log_level).await?;
+    cm_pan115::workers::upload::spawn_upload_recovery(state.clone())?;
     spawn_checkin_scheduler(state.clone());
     spawn_life_events_poller(state.clone());
     spawn_strm_scheduler(state.clone());

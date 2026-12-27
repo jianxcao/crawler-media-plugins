@@ -1,6 +1,6 @@
 //! 115 Open API driver (PKCE OAuth, single-lock refresh rotation, upload with 128 KiB preHash, 302 downurl).
 
-use std::path::Path;
+mod upload;
 use std::sync::Arc;
 
 use reqwest::Client;
@@ -9,15 +9,13 @@ use tokio::sync::{Mutex, RwLock};
 
 pub use super::open_api_auth::{OpenQrSession, generate_code_challenge};
 
-use super::oss::{OssCredentials, OssUploadParams, upload_simple_or_multipart};
 use super::rate_limit::HostRateLimiter;
 use super::{
-    CloudObject, DownloadLink, DriverError, SpaceInfo, UploadOutcome, hash_file_range_sha1,
-    hash_file_sha1, json_state_ok, json_val_to_i64, json_val_to_string,
+    CloudObject, DownloadLink, DriverError, SpaceInfo, json_state_ok, json_val_to_i64,
+    json_val_to_string,
 };
 
 const TOKEN_REFRESH_SKEW_SECS: i64 = 300;
-const PRE_HASH_BYTES: usize = 128 * 1024;
 
 #[derive(Clone, Debug)]
 pub struct OpenApiEndpoints {
@@ -63,7 +61,13 @@ impl OpenApiDriver {
         tokens: OpenTokenState,
         on_refreshed: Option<TokenRefreshedCallback>,
     ) -> Self {
-        Self::with_endpoints(client, app_id, tokens, OpenApiEndpoints::default(), on_refreshed)
+        Self::with_endpoints(
+            client,
+            app_id,
+            tokens,
+            OpenApiEndpoints::default(),
+            on_refreshed,
+        )
     }
 
     pub fn with_endpoints(
@@ -133,7 +137,9 @@ impl OpenApiDriver {
     async fn refresh_token_locked(&self) -> Result<String, DriverError> {
         let cur_rt = self.tokens.read().await.refresh_token.trim().to_string();
         if cur_rt.is_empty() {
-            return Err(DriverError::Unauthorized("open api refresh_token is empty".into()));
+            return Err(DriverError::Unauthorized(
+                "open api refresh_token is empty".into(),
+            ));
         }
         let url = format!("{}/open/refreshToken", self.endpoints.passport_base);
         let json: serde_json::Value = self
@@ -156,9 +162,14 @@ impl OpenApiDriver {
             });
         }
         let d = &json["data"];
-        let access = d.get("access_token").map(json_val_to_string).unwrap_or_default();
+        let access = d
+            .get("access_token")
+            .map(json_val_to_string)
+            .unwrap_or_default();
         if access.is_empty() {
-            return Err(DriverError::Protocol("refreshToken returned empty access_token".into()));
+            return Err(DriverError::Protocol(
+                "refreshToken returned empty access_token".into(),
+            ));
         }
         let refresh = d
             .get("refresh_token")
@@ -180,11 +191,16 @@ impl OpenApiDriver {
 
     pub async fn list(&self, parent_id: &str) -> Result<Vec<CloudObject>, DriverError> {
         let token = self.ensure_access_token().await?;
-        let cid = if parent_id.trim().is_empty() { "0" } else { parent_id.trim() };
+        let cid = if parent_id.trim().is_empty() {
+            "0"
+        } else {
+            parent_id.trim()
+        };
         let url = format!("{}/open/ufile/files", self.endpoints.proapi_base);
         let mut out = Vec::new();
         let mut offset = 0usize;
         let limit = 1000usize;
+        let mut pages = super::listing::DirectoryPages::default();
         loop {
             self.pace(&url).await;
             let json: serde_json::Value = self
@@ -212,25 +228,35 @@ impl OpenApiDriver {
                         .to_string(),
                 });
             }
-            let arr = json
-                .get("data")
-                .and_then(|v| v.as_array())
-                .map(Vec::as_slice)
-                .unwrap_or(&[]);
+            let arr = pages.read(&json, cid)?;
             for item in arr {
                 let is_dir = item.get("fc").map(json_val_to_i64).unwrap_or(1) == 0;
+                let id = item.get("fid").map(json_val_to_string).unwrap_or_default();
+                pages.record(&id, item.get("pid"), cid)?;
                 out.push(CloudObject {
-                    id: item.get("fid").map(json_val_to_string).unwrap_or_default(),
+                    id,
                     parent_id: cid.to_string(),
-                    name: item.get("fn").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                    name: item
+                        .get("fn")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string(),
                     is_dir,
                     size: item.get("fs").map(json_val_to_i64).unwrap_or(0).max(0) as u64,
-                    sha1: item.get("sha1").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                    pick_code: item.get("pc").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                    sha1: item
+                        .get("sha1")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                    pick_code: item
+                        .get("pc")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string(),
                     updated_at: item.get("upt").map(json_val_to_i64).unwrap_or(0),
                 });
             }
-            if arr.len() < limit {
+            if pages.complete(arr.len(), limit) {
                 break;
             }
             offset += arr.len();
@@ -240,7 +266,11 @@ impl OpenApiDriver {
 
     pub async fn create_folder(&self, parent_id: &str, name: &str) -> Result<String, DriverError> {
         let token = self.ensure_access_token().await?;
-        let pid = if parent_id.trim().is_empty() { "0" } else { parent_id.trim() };
+        let pid = if parent_id.trim().is_empty() {
+            "0"
+        } else {
+            parent_id.trim()
+        };
         let url = format!("{}/open/folder/add", self.endpoints.proapi_base);
         let json: serde_json::Value = self
             .client
@@ -272,14 +302,21 @@ impl OpenApiDriver {
                     .to_string(),
             });
         }
-        Ok(json.pointer("/data/file_id").map(json_val_to_string).unwrap_or_default())
+        Ok(json
+            .pointer("/data/file_id")
+            .map(json_val_to_string)
+            .unwrap_or_default())
     }
 
     pub async fn mkdirs(&self, cloud_path: &str) -> Result<String, DriverError> {
         self.mkdirs_under("0", cloud_path).await
     }
 
-    pub async fn mkdirs_under(&self, start_cid: &str, rel_path: &str) -> Result<String, DriverError> {
+    pub async fn mkdirs_under(
+        &self,
+        start_cid: &str,
+        rel_path: &str,
+    ) -> Result<String, DriverError> {
         let mut cur_id = if start_cid.trim().is_empty() {
             "0".to_string()
         } else {
@@ -349,7 +386,11 @@ impl OpenApiDriver {
         if file_ids.is_empty() {
             return Ok(());
         }
-        let pid = if to_cid.trim().is_empty() { "0" } else { to_cid.trim() };
+        let pid = if to_cid.trim().is_empty() {
+            "0"
+        } else {
+            to_cid.trim()
+        };
         let token = self.ensure_access_token().await?;
         let url = format!("{}/open/ufile/move", self.endpoints.proapi_base);
         self.pace(&url).await;
@@ -381,7 +422,11 @@ impl OpenApiDriver {
         if file_ids.is_empty() {
             return Ok(());
         }
-        let pid = if to_cid.trim().is_empty() { "0" } else { to_cid.trim() };
+        let pid = if to_cid.trim().is_empty() {
+            "0"
+        } else {
+            to_cid.trim()
+        };
         let token = self.ensure_access_token().await?;
         let url = format!("{}/open/ufile/copy", self.endpoints.proapi_base);
         self.pace(&url).await;
@@ -508,186 +553,17 @@ impl OpenApiDriver {
             .ok_or_else(|| DriverError::NotFound("missing url in open downurl".into()))?;
         Ok(DownloadLink {
             url: dl_url.to_string(),
-            file_name: first.get("file_name").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-            file_size: first.get("file_size").map(json_val_to_i64).unwrap_or(0).max(0) as u64,
+            file_name: first
+                .get("file_name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
+            file_size: first
+                .get("file_size")
+                .map(json_val_to_i64)
+                .unwrap_or(0)
+                .max(0) as u64,
             ua_used: client_ua.to_string(),
-        })
-    }
-
-    pub async fn put_file(
-        &self,
-        parent_id: &str,
-        file_path: &Path,
-        file_name: &str,
-        on_progress: &(dyn Fn(f64) + Send + Sync),
-    ) -> Result<UploadOutcome, DriverError> {
-        let token = self.ensure_access_token().await?;
-        let (file_size, sha1_upper, pre_hash) = hash_file_sha1(file_path, PRE_HASH_BYTES).await?;
-        let target = if parent_id.trim().is_empty() {
-            "U_1_0".to_string()
-        } else if parent_id.starts_with("U_") {
-            parent_id.to_string()
-        } else {
-            format!("U_1_{}", parent_id.trim())
-        };
-        let mut init_json = self
-            .upload_init(&token, file_name, file_size, &target, &sha1_upper, &pre_hash, "", "")
-            .await?;
-        let mut status = init_json.pointer("/data/status").map(json_val_to_i64).unwrap_or(0);
-        if matches!(status, 6..=8) {
-            let sign_key = init_json
-                .pointer("/data/sign_key")
-                .map(json_val_to_string)
-                .unwrap_or_default();
-            let sign_check = init_json
-                .pointer("/data/sign_check")
-                .map(json_val_to_string)
-                .unwrap_or_default();
-            if let Some((s, e)) = sign_check.split_once('-') {
-                let start = s.trim().parse::<u64>().unwrap_or(0);
-                let end = e.trim().parse::<u64>().unwrap_or(0);
-                let sign_val = hash_file_range_sha1(file_path, start, end).await?;
-                init_json = self
-                    .upload_init(
-                        &token,
-                        file_name,
-                        file_size,
-                        &target,
-                        &sha1_upper,
-                        &pre_hash,
-                        &sign_key,
-                        &sign_val,
-                    )
-                    .await?;
-                status = init_json.pointer("/data/status").map(json_val_to_i64).unwrap_or(0);
-            }
-        }
-        let d = &init_json["data"];
-        if status == 2 {
-            on_progress(100.0);
-            return Ok(UploadOutcome {
-                file_id: d.get("file_id").map(json_val_to_string).unwrap_or_default(),
-                pick_code: d.get("pick_code").map(json_val_to_string).unwrap_or_default(),
-                name: file_name.to_string(),
-                size: file_size,
-                sha1: sha1_upper,
-                rapid_hit: true,
-            });
-        }
-        let bucket = d.get("bucket").map(json_val_to_string).unwrap_or_default();
-        let object = d.get("object").map(json_val_to_string).unwrap_or_default();
-        if bucket.is_empty() || object.is_empty() {
-            return Err(DriverError::Api {
-                code: status,
-                message: format!("open upload init missing bucket/object (status={status})"),
-            });
-        }
-        let oss_creds = self.get_upload_token(&token).await?;
-        let cb_raw = d.pointer("/callback/callback").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        let cb_var = d.pointer("/callback/callback_var").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        let cb = upload_simple_or_multipart(
-            &self.client,
-            &oss_creds,
-            &OssUploadParams {
-                bucket,
-                object,
-                callback: cb_raw,
-                callback_var: cb_var,
-            },
-            file_path,
-            file_size,
-            on_progress,
-        )
-        .await?;
-        Ok(UploadOutcome {
-            file_id: if cb.file_id.is_empty() {
-                d.get("file_id").map(json_val_to_string).unwrap_or_default()
-            } else {
-                cb.file_id
-            },
-            pick_code: if cb.pick_code.is_empty() {
-                d.get("pick_code").map(json_val_to_string).unwrap_or_default()
-            } else {
-                cb.pick_code
-            },
-            name: file_name.to_string(),
-            size: file_size,
-            sha1: sha1_upper,
-            rapid_hit: false,
-        })
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn upload_init(
-        &self,
-        token: &str,
-        file_name: &str,
-        file_size: u64,
-        target: &str,
-        file_id: &str,
-        pre_id: &str,
-        sign_key: &str,
-        sign_val: &str,
-    ) -> Result<serde_json::Value, DriverError> {
-        let url = format!("{}/open/upload/init", self.endpoints.proapi_base);
-        let size_str = file_size.to_string();
-        let mut form = vec![
-            ("file_name", file_name),
-            ("file_size", size_str.as_str()),
-            ("target", target),
-            ("fileid", file_id),
-            ("preid", pre_id),
-        ];
-        if !sign_key.is_empty() && !sign_val.is_empty() {
-            form.push(("sign_key", sign_key));
-            form.push(("sign_val", sign_val));
-        }
-        let json: serde_json::Value = self
-            .client
-            .post(url)
-            .bearer_auth(token)
-            .form(&form)
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
-        if !json.get("state").is_some_and(json_state_ok) {
-            return Err(DriverError::Api {
-                code: json.get("code").map(json_val_to_i64).unwrap_or(-1),
-                message: json
-                    .get("message")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("open upload init failed")
-                    .to_string(),
-            });
-        }
-        Ok(json)
-    }
-
-    async fn get_upload_token(&self, token: &str) -> Result<OssCredentials, DriverError> {
-        let url = format!("{}/open/upload/get_token", self.endpoints.proapi_base);
-        let json: serde_json::Value = self
-            .client
-            .get(url)
-            .bearer_auth(token)
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
-        if !json.get("state").is_some_and(json_state_ok) {
-            return Err(DriverError::Api {
-                code: json.get("code").map(json_val_to_i64).unwrap_or(-1),
-                message: "open upload/get_token failed".into(),
-            });
-        }
-        let d = &json["data"];
-        Ok(OssCredentials {
-            endpoint: d.get("endpoint").map(json_val_to_string).unwrap_or_default(),
-            access_key_id: d.get("AccessKeyId").map(json_val_to_string).unwrap_or_default(),
-            access_key_secret: d.get("AccessKeySecret").map(json_val_to_string).unwrap_or_default(),
-            security_token: d.get("SecurityToken").map(json_val_to_string).unwrap_or_default(),
         })
     }
 
@@ -736,7 +612,10 @@ pub fn parse_open_folder_ancestors(
     let mut prev_id = "0".to_string();
     if let Some(paths) = data.get("paths").and_then(|v| v.as_array()) {
         for item in paths {
-            let id = item.get("file_id").map(json_val_to_string).unwrap_or_default();
+            let id = item
+                .get("file_id")
+                .map(json_val_to_string)
+                .unwrap_or_default();
             let name = item
                 .get("file_name")
                 .and_then(|v| v.as_str())
@@ -750,7 +629,10 @@ pub fn parse_open_folder_ancestors(
             prev_id = id;
         }
     }
-    let self_id = data.get("file_id").map(json_val_to_string).unwrap_or_default();
+    let self_id = data
+        .get("file_id")
+        .map(json_val_to_string)
+        .unwrap_or_default();
     let self_name = data
         .get("file_name")
         .and_then(|v| v.as_str())
