@@ -577,6 +577,8 @@ async fn run_mapping_route(
 
 #[cfg(test)]
 mod tests {
+    mod deletion;
+
     use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex};
 
@@ -775,7 +777,7 @@ mod tests {
         .unwrap();
 
         assert!(!strm_file.exists(), "local .strm must be deleted immediately");
-        let actions = state.state_db.list_unacked_actions().unwrap();
+        let actions = state.action_hub.pending(50);
         assert_eq!(actions.len(), 1);
         match &actions[0] {
             PluginAction::LibraryRefresh(a) => {

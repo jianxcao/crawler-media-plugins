@@ -408,6 +408,55 @@ mod tests {
     }
 
     #[test]
+    fn catalog_prefix_is_literal_case_sensitive_and_directory_bounded() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = CatalogDb::open(dir.path()).unwrap();
+        let folders = ["Show_1", "Show11", "ShowA1", "Show%1", "show_1", "Show_12"];
+        for folder in folders {
+            let path = format!("/Media/{folder}/movie.srt");
+            db.upsert_batch(&[mk_entry(folder, "1", "movie.srt", &path, false)])
+                .unwrap();
+        }
+        assert_eq!(db.list_under_prefix("/").unwrap().len(), 6);
+        for folder in folders {
+            let found = db
+                .list_matching_exts_under_prefix(&format!("/Media/{folder}/"), &["srt".into()])
+                .unwrap();
+            let ids: Vec<_> = found.iter().map(|e| e.file_id.as_str()).collect();
+            assert_eq!(ids, [folder]);
+        }
+    }
+
+    #[test]
+    fn catalog_prefix_is_literal_after_reopen_and_incompatible_files_are_rejected_intact() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pan115_catalog.db");
+        let item = mk_entry("1", "0", "Film.mkv", "/Film.mkv", false);
+        let db = CatalogDb::open(dir.path()).unwrap();
+        db.upsert_batch(std::slice::from_ref(&item)).unwrap();
+        drop(db);
+        let db = CatalogDb::open(dir.path()).unwrap();
+        assert_eq!(db.list_under_prefix("/").unwrap(), [item]);
+        drop(db);
+        let raw = Connection::open(&path).unwrap();
+        raw.execute_batch("PRAGMA user_version=999").unwrap();
+        assert!(CatalogDb::open(dir.path()).is_err());
+        assert_eq!(raw.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 999);
+        assert_eq!(raw.query_row("SELECT name FROM cloud_entries", [], |r| r.get::<_, String>(0)).unwrap(), "Film.mkv");
+    }
+
+    #[test]
+    fn catalog_prefix_is_literal_only_on_verified_layout_and_never_repairs_damaged_indexes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pan115_catalog.db");
+        drop(CatalogDb::open(dir.path()).unwrap());
+        let raw = Connection::open(path).unwrap();
+        raw.execute_batch("DROP INDEX idx_cloud_entries_path").unwrap();
+        assert!(CatalogDb::open(dir.path()).is_err());
+        assert!(raw.prepare("SELECT path FROM cloud_entries INDEXED BY idx_cloud_entries_path").is_err());
+    }
+
+    #[test]
     fn catalog_db_upsert_list_prefix_and_delete() {
         let dir = tempfile::tempdir().unwrap();
         let db = CatalogDb::open(dir.path()).unwrap();
